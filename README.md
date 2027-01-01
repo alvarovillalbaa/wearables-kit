@@ -1,61 +1,66 @@
 # Wearables Kit
 
-Paquetes reutilizables para apps de reloj, una pizarra de visionOS y diarios con captura voluntaria. El repositorio conserva los límites de los módulos originales. Cada aplicación es dueña de sus datos, permisos, pantallas y decisiones de negocio.
+[Español](README.es.md) · [Capture protocol](web/README.md) · [iPhone setup](ios/README.md) · [Migration guide](migration/README.md)
 
-| Producto | Qué se comparte | Dónde empezar |
-| --- | --- | --- |
-| AgentHubCore | Modelos, cliente y preparación de acciones | [Swift Package](packages/apple-core/Package.swift) |
-| AgentHubWidgetModel y AgentHubUI | Estado del widget y etiqueta de estado | [Fuentes Apple](packages/apple-core/Sources) |
-| BoardCore | Geometría, historial, validación, documentos y exportación SVG | [Swift Package](packages/board-core/Package.swift) |
-| Wear OS | Tipos de datos Run y DailyCount de Kotlin | [WearModels.kt](packages/wear-core/src/main/kotlin/dev/watchagents/wear/WearModels.kt) |
-| Gafas Meta | Registro, permiso de cámara, foto, cancelación, puente de WebKit y generador de tres aplicaciones iOS | [Guía del contenedor](ios/README.md) |
+Take a photo into the active journal draft, or use the Swift and Kotlin modules independently. The applications own the draft, its attachments and the decision to save. A capture never creates a training record.
 
-## Consumir componentes
+## Try it locally
 
-El [manifiesto raíz](Package.swift) permite abrir este directorio como paquete Swift 6 e importar solo el producto elegido. Se pueden usar también los manifiestos anidados para conservar los destinos de despliegue de cada proyecto. Esta declaración apunta al directorio hermano del kit.
+Open [web/demo.html](web/demo.html) from a checkout. Choose Workbench, click **Simulate photo**, then **Next step** before the 1.5 second delay ends. The new draft stays empty. Try again and let the request complete. The test chart appears for review. **Try a local photo** previews a JPEG you choose in the same tab. This demo needs no account, glasses or network. If your browser restricts scripts under file URLs, serve just the demo directory with Python 3.11+.
 
-```swift
-// En dependencies del paquete consumidor
-.package(path: "../wearables-kit")
-
-// En dependencies del target que utiliza la pizarra
-.product(name: "BoardCore", package: "wearables-kit")
+```sh
+python3 -m http.server 4189 --bind 127.0.0.1 --directory web
+# Open http://127.0.0.1:4189/demo.html
 ```
 
-Tras publicar el repositorio puedes sustituir la dependencia local por una URL de Git con una revisión exacta. Para Android, añade el directorio `packages/wear-core/src/main/kotlin` al conjunto de fuentes Kotlin o usa el parche del consumidor. El SDK de Meta solo se resuelve en el proyecto iOS generado. Usar BoardCore o AgentHubCore no lo descarga.
+| Input | Observable result |
+| --- | --- |
+| Simulated camera and active step | Synthetic chart with a square and a circle, marked as a draft |
+| Cancel, leave the page or change steps | No late write into the next draft |
+| Your test JPEG under 10 MiB | Local preview only, cleared when switching journals |
+| Real iPhone with compatible glasses | Explicit registration, camera permission and confirmation required. Device validation pending |
 
-## Un único lugar para cada implementación
-
-[La migración](migration/README.md) contiene el inventario de archivos originales, sus revisiones y dos cambios reversibles para Smart Agents y Spatial Whiteboard. El modo local apunta a la carpeta hermana. La variante para revisión en GitHub fija un único commit mediante un submódulo. Al aplicar los cambios se quitan las copias compiladas por los consumidores y se conservan las rutas que usan las apps. Los diffs conservan el contenido retirado para poder deshacer la migración. Los diffs no participan en la compilación.
-
-El servidor de agentes, la inscripción, la firma de las apps, la interfaz de la pizarra y la integración del sistema de documentos siguen en sus repositorios de origen. Se conserva el código de identidad que ya forma parte de AgentHubCore. No se mueve ningún dato de usuario ni clave.
-
-## Usar la cámara
-
-Desde una interfaz local empaquetada y tras una acción explícita del usuario, comprueba que existe el puente. La app anfitriona presenta la confirmación nativa antes de abrir la cámara.
+Production pages include [bridge.js](web/bridge.js) only. Try this in the demo console while idle. The result is a JPEG data URL delivered with the request ID. Keep the image out of logs.
 
 ```js
-const bridge = window.webkit?.messageHandlers?.wearables
-window.addEventListener("wearables:capture", ({detail}) => {
-  if (detail.kind === "photo") showDraft(detail.asset, detail.occurredAt)
-})
-window.addEventListener("wearables:error", ({detail}) => showError(detail.message))
-button.addEventListener("click", () => bridge?.postMessage({action: "photo"}))
+const journal = window.WearablesBridge.create("workbench")
+const shot = await journal.photo("step-7")
+console.log(shot.kind, shot.source) // photo simulator
 ```
 
-Los nombres de las funciones de interfaz son ejemplos. El evento entrega `id`, `source`, `occurredAt`, `kind` y `asset` (JPEG como URL de datos). Mantén el resultado en borrador hasta que el usuario decida guardarlo y descártalo si cambió el contexto. Ninguna aplicación web necesita una copia del SDK.
+## Architecture
 
-## Comprobar la extracción
+| Layer | Reuse | Application boundary |
+| --- | --- | --- |
+| Web | Correlated events, cancellation, optional simulator | Editors, study steps, searches and durable storage stay in each app |
+| iOS | Same Swift host in three targets, Core and Camera from Meta DAT 1.2.0 | Separate bundles, return schemes, permissions, exports and WebKit stores |
+| SwiftPM | AgentHubCore, AgentHubWidgetModel, AgentHubUI, BoardCore | Signing, enrollment, document UI and approval decisions stay in consumers |
+| Wear OS | Kotlin Run and DailyCount models | AndroidKeyStore and network client stay in the app |
 
-Con Python 3.11+ y Git, desde este directorio:
+Use the root Swift 6 manifest with macOS 14+, iOS 17+, watchOS 10+ or visionOS 2+. The original nested package identities and deployment targets remain available. A fresh consumer of all four Swift products runs with `python3 -B tests/consumer.py` on macOS, with no Meta SDK. For Kotlin add `packages/wear-core/src/main/kotlin` to the consumer's main source set once. The kit has no Android app or Gradle wrapper.
+
+The iPhone targets require iOS 17.2+, Xcode, XcodeGen, compatible app HTML and a separate DAT download. See [the iOS checklist](ios/README.md) for unsigned builds. A successful package build gives no evidence about glasses compatibility, registration, camera or regional availability. A simulator can validate routing before physical pairing.
+
+## Check a checkout
+
+Portable tests use Python 3.11+, Git and Node 24+ with no downloaded JavaScript or Python dependencies.
 
 ```sh
 python3 -B -m unittest discover -s tests -v
 python3 -B migration/migrate.py audit
+node --test tests/bridge.test.cjs
 ```
 
-Para los dos consumidores sigue el ensayo específico de migración. Con los diarios autónomos construidos en carpetas hermanas puedes ejecutar `python3 ios/prepare.py`. Ejecuta `swift test` con el entorno de Apple adecuado antes de integrar. Los controles de estructura y contenido de Python no son una compilación nativa.
+Run `swift test` with full Xcode. Test the same native request validation without Xcode's XCTest framework on a Mac with Swift 6.4 and Command Line Tools.
 
-## Distribución
+```sh
+d="$(mktemp -d)"
+swiftc ios/Sources/JournalRequest.swift tests/RequestChecks.swift -o "$d/requests"
+"$d/requests"
+```
 
-El código del kit usa [MIT](LICENSE). Se conservan las licencias de los paquetes y sus titulares. El SDK de Meta es una dependencia externa sujeta a sus condiciones. Los HTML de cada app se copian al generar los proyectos y quedan fuera de Git.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing contracts or copies. Keep source, simulator, native compilation and device results distinct.
+
+## Distribution
+
+The kit is [MIT licensed](LICENSE). Keep the [Apple](packages/apple-core/LICENSE), [Wear OS](packages/wear-core/LICENSE) and [Board](packages/board-core/LICENSE) notices with their code, including migration patches. Meta DAT is an external binary dependency subject to [Meta's own terms](https://github.com/meta/meta-wearables-dat-ios/blob/1.2.0/LICENSE). No DAT binaries, signing credentials or app HTML are distributed here. The publication and access decision is separate from the license.

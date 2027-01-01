@@ -48,3 +48,34 @@ xcodebuild -project Wearables.xcodeproj -scheme Workbench \
 - Las exportaciones JSON contienen datos personales y pueden incluir imágenes. Se aceptan descargas locales iniciadas por el usuario de hasta 32 MiB con el esquema de la app. La copia temporal se elimina al cerrar la hoja de compartir o al volver a crear la vista tras una interrupción. Las copias que compartas o guardes fuera de la app se gestionan por separado.
 - La persistencia depende del almacén de WKWebView y del espacio del dispositivo. Exporta antes de reinstalar la app. No hay sincronización automática entre las tres apps.
 - Se ha validado la generación de recursos en Python. Quedan pendientes la compilación en Xcode, la firma y las pruebas de cámara, retorno de Meta AI, descargas y persistencia en iPhone físico.
+
+## Comprobación reproducible
+
+Los HTML deben incorporar la misma versión de [bridge.js](../web/bridge.js) que el contenedor. El generador comprueba todos los recursos antes de sustituir la primera página. Cada destino registra su SHA-256 en Info.plist y el contenedor lo vuelve a calcular antes de abrirla. Esto detecta errores de empaquetado. La revisión de la fuente y el control del proceso de compilación siguen siendo necesarios.
+
+Desde la raíz del kit, con los tres proyectos hermanos ya compilados, ejecuta las dos comprobaciones por separado. La segunda utiliza el destino genérico del simulador y no instala un runtime.
+
+```sh
+python3 -B ios/check.py
+python3 -B ios/check.py --simulator
+```
+
+Cada ejecución prepara los recursos, ejecuta XcodeGen, compila los tres esquemas sin firma en directorios temporales separados y coteja cada HTML dentro de la app con el original. No cambia certificados ni perfiles. Se necesita el SDK correspondiente. Si instalas el proyecto posteriormente, registra y valida cada app por separado.
+
+| Destino | Identificador del puente | JSON admisible | Acceso adicional |
+| --- | --- | --- | --- |
+| TravelCompanion | travel | travel/v1 | Ninguno |
+| RealWorldMemory | memory | memory/v1 y memory/backup-v1 | Micrófono para notas voluntarias y vectores locales |
+| Workbench | workbench | workbench.v1 | Ninguno |
+
+El contenedor admite solo descargas JSON de hasta 32 MiB iniciadas por la persona en el documento empaquetado. Comprueba el esquema antes de mostrar la hoja de compartir. Comprueba que Guardar en Archivos termina y que puedes volver a abrir la copia desde el selector del sistema. El navegador puede permitir un archivo mayor que el contenedor.
+
+## Revisión de Meta DAT
+
+La dependencia se mantiene en 1.2.0, publicada el 17 de diciembre de 2026 según el [historial oficial](https://github.com/meta/meta-wearables-dat-ios/blob/1.2.0/CHANGELOG.md). La revisión consultada es [e632f79](https://github.com/meta/meta-wearables-dat-ios/tree/e632f79513909cfd4e250f050fbccf0bf6392ea1). No se distribuyen los binarios. La [declaración de productos](https://github.com/meta/meta-wearables-dat-ios/blob/1.2.0/Package.swift) confirma que el SDK se resuelve en iOS. Los dos XCFramework incluyen variantes de dispositivo y simulador.
+
+- [MWDATCore](https://github.com/meta/meta-wearables-dat-ios/blob/1.2.0/MWDATCore.xcframework/ios-arm64/MWDATCore.framework/Modules/MWDATCore.swiftmodule/arm64-apple-ios.swiftinterface) expone registro, autorización, selección y creación de una sesión. El esquema de URL es distinto por destino. Solo se tramita una devolución de Meta AI que incluya `metaWearablesAction`. La URL nunca concede permisos por sí misma.
+- [MWDATCamera](https://github.com/meta/meta-wearables-dat-ios/blob/1.2.0/MWDATCamera.xcframework/ios-arm64/MWDATCamera.framework/Modules/MWDATCamera.swiftmodule/arm64-apple-ios.swiftinterface) permite añadir una cámara a una sesión iniciada, arrancar el flujo y pedir un JPEG con `capturePhoto(format:)`. Este recorrido utiliza una sesión efímera y no consume audio DAT. Se conserva la API de flujo. La API de foto independiente y Wi-Fi Aware son experimentales en esa revisión.
+- La [guía del fabricante](https://github.com/meta/meta-wearables-dat-ios/blob/main/plugins/mwdat-ios/skills/getting-started/SKILL.md) explica requisitos de desarrollo y conexión. Para la prueba usa preferentemente Swift 6.4, la versión con la que se generaron las interfaces consultadas. En producción cada app necesitaría su propia inscripción y la configuración correspondiente, incluido el token de cliente. No guardes esos valores en Git.
+
+No se conoce el modelo, firmware, cuenta, autorización regional ni la disponibilidad en Sri Lanka. No se presupone pantalla en las gafas ni órdenes de voz del sistema. Ensaya previamente con el iPhone y conserva como alternativa una foto de cámara, una imagen de archivo o una nota manual. Si una captura o el enlace se interrumpe, revisa el borrador y vuelve a solicitarla de forma voluntaria.
