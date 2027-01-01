@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Glasses lab · Wearables Kit</title>
+<link rel="stylesheet" href="demo.css">
+<main>
+  <p class="tag">Wearables Kit / Offline simulation</p>
+  <h1>One photo, one draft</h1>
+  <p>Try pairing, camera consent and interruptions without an account or hardware. Every device state here is synthetic.</p>
+  <label for="app">Journal</label>
+  <select id="app">
+    <option value="travel">Travel Companion</option>
+    <option value="memory">Real World Memory</option>
+    <option value="workbench" selected>Workbench</option>
+  </select>
+  <div id="device" class="summary" aria-live="polite"></div>
+  <div class="buttons">
+    <button id="register">Simulate registration</button>
+    <button id="permission">Camera permission</button>
+    <button id="connection">Disconnect</button>
+  </div>
+  <section id="prompt" hidden aria-labelledby="question">
+    <strong id="question"></strong>
+    <div class="buttons">
+      <button id="allow">Allow</button>
+      <button id="deny">Deny</button>
+    </div>
+  </section>
+  <h2 id="step">Step 1</h2>
+  <p id="status" role="status">No photo yet</p>
+  <div class="frame"><span id="empty">Empty draft</span><img hidden id="draft" alt="Draft photo preview"></div>
+  <div class="buttons">
+    <button id="take">Simulate photo</button>
+    <button id="cancel" disabled>Cancel</button>
+    <button id="next">Next step</button>
+  </div>
+  <div class="settings">
+    <label>Response delay
+      <select id="delay">
+        <option value="30">30 ms</option>
+        <option value="1500" selected>1.5 s</option>
+        <option value="8000">8 s</option>
+        <option value="80000">80 s · expires</option>
+      </select>
+    </label>
+    <label>Simulated battery
+      <select id="battery">
+        <option value="unknown">Unknown</option>
+        <option value="80">80% · ready</option>
+        <option value="10">10% · reserve</option>
+        <option value="0">0% · empty</option>
+      </select>
+    </label>
+  </div>
+  <p class="small">Only the lab uses a 10% reserve. DAT decides when real hardware must stop.</p>
+  <div class="buttons">
+    <button id="parallel">Request second photo</button>
+    <button id="late">Replay previous reply</button>
+  </div>
+  <details>
+    <summary>Try a local photo</summary>
+    <p>Choose a test JPEG up to 10 MiB. It stays in this tab and bypasses the simulated camera.</p>
+    <input id="local" type="file" accept="image/jpeg" aria-label="Choose a test JPEG">
+  </details>
+  <details open>
+    <summary>Recent simulator events</summary>
+    <ol id="events" aria-live="polite"></ol>
+  </details>
+  <p class="small">Switch journals to check independent grants. Changing steps clears the draft. Reloading resets the lab.</p>
+</main>
+<script src="bridge.js"></script>
+<script src="simulator.js"></script>
+<script src="demo.js"></script>
+</html>

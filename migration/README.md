@@ -52,3 +52,17 @@ Tras revisar la URL y el commit, inicializa el submódulo en el consumidor con `
 ## Alcance de las pruebas
 
 Se ensayaron los dos parches en copias aisladas de los archivos originales, con controles de integridad, enlaces, reversión y `git diff --cached --check`. Para simular el submódulo se usó un commit local de prueba sin contactar al remoto. Esta verificación no compila Swift, visionOS, watchOS, Kotlin o Android. Antes de integrar, conserva los controles de almacenamiento y CI del propietario. Comprueba los productos de SwiftPM, la aplicación de visionOS y los consumidores de watchOS, macOS y Wear OS en sus entornos previstos. No se verificaron notificaciones, cuentas, llaves, sensores ni dispositivos reales.
+
+## Decisión de integración de la primera versión
+
+Revisión de los proyectos personales el 1 de enero de 2027. Las ramas principales coincidían con las dos revisiones del inventario. Se compararon 14 archivos de cada proyecto con sus blobs y se verificaron las licencias MIT y los diffs, también las líneas eliminadas. Los datos simulados de las pruebas de protocolos y exportación permanecen en los parches para su reversión. No se copiaron credenciales, perfiles, archivos de un dispositivo ni bases de datos del usuario.
+
+| Propietario y revisión | Contrato preservado | Destino de consumo |
+| --- | --- | --- |
+| Smart Agents cee5303 | AgentHubCore, AgentHubUI, AgentHubWidgetModel y los modelos Kotlin del cliente Wear OS | Las apps conservan el registro, la firma y sus permisos. Se mantienen los nombres de paquete, las rutas de compilación y el protocolo de acciones. |
+| Spatial Whiteboard e505ce7 | BoardCore Swift 5 y su codec de documentos acotado | La app visionOS conserva gestos, edición transitoria, accesibilidad y guardado. |
+| Wearables Kit v1 del puente web | Solicitud, cancelación, caducidad y eventos | Travel Companion, Real World Memory y Workbench consumen el mismo adaptador. No hay intercambio de almacenamiento. |
+
+La correspondencia por archivo y su huella están en [origins.json](origins.json). En Smart Agents, [AGENTS.md](https://github.com/alvarovillalbaa/smart-agents/blob/cee5303266f431f926e5ca3c30700f3a680f474d/AGENTS.md) restringe las compilaciones locales del consumidor. Su CI mantiene las pruebas Node y Swift y el workflow separado de actualización de la base de datos. La migración solo agrega la inicialización de submódulos al trabajo Swift. No hay Gradle Wrapper en el árbol revisado. En Spatial Whiteboard, [AGENTS.md](https://github.com/alvarovillalbaa/spatial-whiteboard/blob/e505ce7b15388c7d224e97da55492020abcb5f04/AGENTS.md) exige respetar el control de almacenamiento y los permisos para CI y dispositivos. No se encontró un workflow permanente en esa revisión.
+
+Ambos consumidores eran públicos. Mantén la migración como parche mientras un clon limpio y el runner del consumidor no puedan descargar la misma revisión. Para la vuelta atrás revierte el commit del consumidor por revisión y comprueba el historial de documentos y los identificadores de los paquetes. Los ensayos locales no prueban acceso remoto.

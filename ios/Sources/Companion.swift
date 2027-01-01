@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import NaturalLanguage
 import UIKit
+import CryptoKit
 
 @main @MainActor
 struct Companion: App {
@@ -50,10 +51,13 @@ struct Journal: UIViewRepresentable {
         view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = false
         context.coordinator.page = view
-        if let page = context.coordinator.entry {
+        if let page = context.coordinator.entry,
+           let expected = Bundle.main.object(forInfoDictionaryKey: "JournalSHA256") as? String,
+           let bytes = try? Data(contentsOf: page, options: .mappedIfSafe),
+           SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == expected {
             view.loadFileURL(page, allowingReadAccessTo: page)
         } else {
-            view.loadHTMLString("<h2>Falta la interfaz local. Ejecuta prepare.py y recompila.</h2>", baseURL: nil)
+            view.loadHTMLString("<h2>Falta la interfaz local o ha cambiado. Ejecuta prepare.py y recompila.</h2>", baseURL: nil)
         }
         return view
     }
@@ -61,7 +65,7 @@ struct Journal: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Bridge) {
-        coordinator.glasses.cancel()
+        coordinator.cancelCapture()
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "wearables")
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
@@ -73,7 +77,9 @@ final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUI
     let glasses: Glasses
     weak var page: WKWebView?
     let entry = Bundle.main.url(forResource: "journal", withExtension: "html")
-    private var waiting = false
+    private var active: JournalRequest?
+    private weak var confirmation: UIAlertController?
+    private var background: Task<Void, Never>?
     private var downloadInProgress: WKDownload?
     private var downloadURL: URL?
     private let exportLimit = 32 * 1024 * 1024
@@ -85,7 +91,16 @@ final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUI
         super.init()
         // Remove a leftover file if iOS terminated the app while the sheet was open.
         try? FileManager.default.removeItem(at: exportFolder)
+        background = Task { @MainActor [weak self] in
+            let events = NotificationCenter.default.notifications(named: UIApplication.didEnterBackgroundNotification)
+            for await _ in events {
+                guard !Task.isCancelled else { break }
+                self?.cancelCapture()
+            }
+        }
     }
+
+    isolated deinit { background?.cancel() }
 
     // Only the exact bundled document, in the main frame, can send commands.
     private func local(_ url: URL?) -> Bool {
@@ -130,8 +145,26 @@ final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUI
             in: nil, in: .page, completionHandler: nil)
     }
 
-    private func fail(_ message: String) {
-        send("wearables:error", ["message":message])
+    private func reply(_ name: String, _ request: JournalRequest, _ fields: [String:Any]) {
+        guard request.live else { return }
+        send(name, request.envelope.merging(fields) { original, _ in original })
+    }
+
+    private func fail(_ request: JournalRequest, _ message: String, code: String = "failed") {
+        reply("wearables:error", request, ["code": code, "message": message])
+    }
+
+    func cancelCapture(code: String = "cancelled") {
+        guard let request = active else { return }
+        active = nil
+        confirmation?.dismiss(animated: false)
+        confirmation = nil
+        glasses.cancel()
+        fail(request, code == "expired" ? "Solicitud caducada." : "Captura cancelada.", code: code)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelCapture()
     }
 
     func userContentController(_ userContentController: WKUserContentController,
@@ -139,56 +172,78 @@ final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUI
         guard message.frameInfo.isMainFrame, message.webView === page,
               local(message.frameInfo.request.url), local(page?.url),
               let data = message.body as? [String:Any],
-              let command = data["action"] as? String else { return }
-        switch command {
+              let app = Bundle.main.object(forInfoDictionaryKey: "JournalID") as? String,
+              let request = JournalRequest(data, expectedApp: app) else { return }
+        switch request.action {
+        case "cancel":
+            if request.matches(active) { cancelCapture() }
         case "photo":
-            guard !waiting, !glasses.busy else { fail("Hay una operación pendiente."); return }
-            guard glasses.registered else { fail("Vincula las gafas y autoriza la cámara."); return }
+            guard active == nil, !glasses.busy else {
+                fail(request, "Hay una operación pendiente.", code: "busy"); return
+            }
+            guard glasses.registered else {
+                fail(request, "Vincula las gafas y autoriza la cámara.", code: "unavailable"); return
+            }
             guard let controller = page?.window?.rootViewController,
                   controller.presentedViewController == nil,
                   UIApplication.shared.applicationState == .active else {
-                fail("Vuelve a la app antes de capturar."); return
+                fail(request, "Vuelve a la app antes de capturar."); return
             }
             let prompt = UIAlertController(title:"¿Tomar una foto con las gafas?",
                 message:"La cámara se encenderá para una captura. Revisa la foto antes de guardarla en este proyecto.",
                 preferredStyle:.alert)
-            waiting = true
+            active = request
+            confirmation = prompt
             prompt.addAction(UIAlertAction(title:"Cancelar",style:.cancel) { [weak self] _ in
-                self?.waiting = false
-                self?.fail("Captura cancelada.")
+                guard let self, request.matches(self.active) else { return }
+                self.confirmation = nil
+                self.cancelCapture()
             })
             prompt.addAction(UIAlertAction(title:"Tomar foto",style:.default) { [weak self] _ in
-                guard let self else { return }
-                self.waiting = false
+                guard let self, request.matches(self.active) else { return }
+                self.confirmation = nil
+                guard request.live else { self.cancelCapture(code: "expired"); return }
                 self.glasses.capture { [weak self] result in
-                    guard let self else { return }
+                    guard let self, request.matches(self.active) else { return }
+                    self.active = nil
                     switch result {
                     case .success(let bytes):
-                        self.send("wearables:capture", [
+                        self.reply("wearables:capture", request, [
                             "id": UUID().uuidString, "source":"meta-dat",
                             "kind":"photo", "occurredAt": ISO8601DateFormatter().string(from: Date()),
                             "asset":"data:image/jpeg;base64," + bytes.base64EncodedString()
                         ])
-                    case .failure(let error): self.fail(error.localizedDescription)
+                    case .failure(let error):
+                        self.fail(request, error.localizedDescription,
+                                  code: error is CancellationError ? "cancelled" : "failed")
                     }
                 }
             })
             controller.present(prompt, animated:true)
-            Task { @MainActor [weak prompt, weak self] in
-                try? await Task.sleep(for: .seconds(30))
-                guard let self, self.waiting, let prompt, prompt.presentingViewController != nil else { return }
-                self.waiting = false
-                prompt.dismiss(animated: true)
-                self.fail("Se agotó el tiempo de confirmación.")
+            Task { @MainActor [weak self] in
+                let remaining = max(0, request.expiresAt - JournalRequest.now)
+                try? await Task.sleep(for: .milliseconds(min(30_000, remaining)))
+                guard let self, request.matches(self.active) else { return }
+                if self.confirmation != nil || !request.live {
+                    self.cancelCapture(code: "expired")
+                }
+            }
+            Task { @MainActor [weak self] in
+                let remaining = max(0, request.expiresAt - JournalRequest.now)
+                try? await Task.sleep(for: .milliseconds(remaining))
+                guard let self, request.matches(self.active) else { return }
+                self.cancelCapture(code: "expired")
             }
         case "embed":
             guard Bundle.main.object(forInfoDictionaryKey: "AllowEmbeddings") as? Bool == true,
-                  let id = data["request"] as? String, UUID(uuidString:id) != nil,
-                  let text = data["text"] as? String, text.count <= 3200 else { return }
+                  let text = data["text"] as? String, text.utf16.count <= 3200 else { return }
             if let sentence, let vector = sentence.vector(for:text), vector.allSatisfy({ $0.isFinite }) {
-                send("wearables:embedding", ["request":id, "model":"apple-es-\(sentence.revision)", "vector":vector])
+                reply("wearables:embedding", request, [
+                    "provider":"apple-natural-language", "model":"apple-es-\(sentence.revision)",
+                    "dimensions":vector.count, "vector":vector
+                ])
             } else {
-                send("wearables:embedding", ["request":id, "unavailable":true])
+                reply("wearables:embedding", request, ["unavailable":true])
             }
         default: break
         }
@@ -236,13 +291,13 @@ extension Bridge: WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         guard downloadInProgress === download else { return }
         guard let url = downloadURL,
-              let expected = Bundle.main.object(forInfoDictionaryKey: "ExportSchema") as? String,
+              let expected = Bundle.main.object(forInfoDictionaryKey: "ExportSchemas") as? [String],
               !expected.isEmpty,
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               size <= exportLimit,
               let bytes = try? Data(contentsOf: url, options: .mappedIfSafe),
               let header = try? JSONDecoder().decode(Header.self, from: bytes),
-              header.schema == expected,
+              expected.contains(header.schema),
               local(page?.url), UIApplication.shared.applicationState == .active,
               let presenter = page?.window?.rootViewController,
               presenter.presentedViewController == nil else { exportFailed(); return }
