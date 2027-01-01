@@ -1,0 +1,9 @@
+ios/Generated/
+ios/project.json
+*.xcodeproj/
+DerivedData/
+*.xcuserstate
+.build/
+.DS_Store
+__pycache__/
+.env

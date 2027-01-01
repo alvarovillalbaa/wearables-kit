@@ -1,0 +1,1592 @@
+diff --git a/Package.swift b/Package.swift
+deleted file mode 100644
+index 9bc2eea9c34e3d09c41f44f9529ec68b31947d12..0000000000000000000000000000000000000000
+--- a/Package.swift
++++ /dev/null
+@@ -1,12 +0,0 @@
+-// swift-tools-version: 5.9
+-import PackageDescription
+-
+-let package = Package(
+-    name: "SpatialWhiteboard",
+-    platforms: [.macOS(.v13), .visionOS("2.0")],
+-    products: [.library(name: "BoardCore", targets: ["BoardCore"])],
+-    targets: [
+-        .target(name: "BoardCore"),
+-        .testTarget(name: "BoardCoreTests", dependencies: ["BoardCore"])
+-    ]
+-)
+diff --git a/Package.swift b/Package.swift
+new file mode 120000
+index 0000000000000000000000000000000000000000..16e95d65b34909922843920356f378b879c8ea42
+--- /dev/null
++++ b/Package.swift
+@@ -0,0 +1 @@
++vendor/wearables-kit/packages/board-core/Package.swift
+\ No newline at end of file
+diff --git a/Sources/BoardCore b/Sources/BoardCore
+new file mode 120000
+index 0000000000000000000000000000000000000000..9756306bce31a06599ff00c4b8a958958ab111fa
+--- /dev/null
++++ b/Sources/BoardCore
+@@ -0,0 +1 @@
++../vendor/wearables-kit/packages/board-core/Sources/BoardCore
+\ No newline at end of file
+diff --git a/Sources/BoardCore/BoardCodec.swift b/Sources/BoardCore/BoardCodec.swift
+deleted file mode 100644
+index 38691b3f6c16c38c73ddc9d50d98764e4436bbf1..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/BoardCodec.swift
++++ /dev/null
+@@ -1,50 +0,0 @@
+-import Foundation
+-
+-public enum BoardCodec {
+-    public static func encode(_ board: Board) throws -> Data {
+-        try BoardValidation.board(board)
+-        let encoder = JSONEncoder()
+-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+-        let data = try encoder.encode(board)
+-        guard data.count <= BoardValidation.maximumBytes else { throw BoardError.invalid("Board documents must be at most 4 MB.") }
+-        return data
+-    }
+-
+-    public static func decode(_ data: Data) throws -> Board {
+-        guard data.count <= BoardValidation.maximumBytes else { throw BoardError.invalid("Board documents must be at most 4 MB.") }
+-        guard !data.contains(0), String(data: data, encoding: .utf8) != nil else { throw BoardError.invalid("Board documents must use UTF-8 JSON.") }
+-        let input = data.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(data.dropFirst(3)) : data
+-        do {
+-            try JSONStructure.validate(input)
+-            let root = try JSONSerialization.jsonObject(with: input)
+-            try schema(root)
+-            let board = try JSONDecoder().decode(Board.self, from: input)
+-            try BoardValidation.board(board)
+-            return board
+-        } catch let error as BoardError { throw error }
+-        catch { throw BoardError.invalid("This is not a supported board document. Keep the original file for recovery.") }
+-    }
+-
+-    private static func schema(_ value: Any) throws {
+-        let board = try object(value, allowed: ["version", "id", "title", "revision", "items"])
+-        guard let items = board["items"] as? [Any], items.count <= BoardValidation.maximumItems else { throw invalid() }
+-        var pointCount = 0
+-        for value in items {
+-            let item = try object(value, allowed: ["id", "kind", "frame", "points", "text", "style"])
+-            guard let frame = item["frame"], let style = item["style"] else { throw invalid() }
+-            _ = try object(frame, allowed: ["x", "y", "width", "height"])
+-            _ = try object(style, allowed: ["ink", "fill", "strokeWidth", "fontSize"])
+-            guard let points = item["points"] as? [Any], points.count <= 10_000 else { throw invalid() }
+-            pointCount += points.count
+-            guard pointCount <= BoardValidation.maximumPoints else { throw invalid() }
+-            for point in points { _ = try object(point, allowed: ["x", "y"]) }
+-        }
+-    }
+-
+-    private static func object(_ value: Any, allowed: Set<String>) throws -> [String: Any] {
+-        guard let result = value as? [String: Any], Set(result.keys).isSubset(of: allowed) else { throw invalid() }
+-        return result
+-    }
+-
+-    private static func invalid() -> BoardError { .invalid("The board contains unsupported or incomplete fields.") }
+-}
+diff --git a/Sources/BoardCore/BoardGeometry.swift b/Sources/BoardCore/BoardGeometry.swift
+deleted file mode 100644
+index 3064a1b66bdd38136dd475a198f8c4a347a60c73..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/BoardGeometry.swift
++++ /dev/null
+@@ -1,122 +0,0 @@
+-import Foundation
+-
+-public enum BoardGeometry {
+-    public static func translated(_ item: BoardItem, by offset: BoardPoint) throws -> BoardItem {
+-        try validateTranslation(offset)
+-        try BoardValidation.item(item)
+-        var translated = item
+-        translated.frame.x += offset.x
+-        translated.frame.y += offset.y
+-        try BoardValidation.item(translated)
+-        return translated
+-    }
+-
+-    static func validateTranslation(_ offset: BoardPoint) throws {
+-        guard offset.x.isFinite, offset.y.isFinite else { throw BoardError.invalid("Movement offsets must be finite.") }
+-    }
+-
+-    public static func shape(id: UUID = UUID(), kind: BoardKind, from: BoardPoint, to: BoardPoint, style: BoardStyle = BoardStyle(), text: String = "") throws -> BoardItem {
+-        try BoardValidation.point(from)
+-        try BoardValidation.point(to)
+-        guard kind != .stroke else { throw BoardError.invalid("Create a stroke from its world points.") }
+-        let frame = BoardRect(x: min(from.x, to.x), y: min(from.y, to.y),
+-                              width: max(kind == .text ? 160 : 1, abs(to.x - from.x)),
+-                              height: max(kind == .text ? 80 : 1, abs(to.y - from.y)))
+-        let points = kind == .arrow ? [normalized(from, in: frame), normalized(to, in: frame)] : []
+-        let item = BoardItem(id: id, kind: kind, frame: frame, points: points, text: text, style: style)
+-        try BoardValidation.item(item)
+-        return item
+-    }
+-
+-    public static func stroke(id: UUID = UUID(), worldPoints: [BoardPoint], style: BoardStyle = BoardStyle()) throws -> BoardItem {
+-        guard (2...10_000).contains(worldPoints.count) else { throw BoardError.invalid("A stroke needs 2–10000 points.") }
+-        for point in worldPoints { try BoardValidation.point(point) }
+-        let first = worldPoints[0]
+-        var minX = first.x, minY = first.y, maxX = first.x, maxY = first.y
+-        for point in worldPoints.dropFirst() {
+-            minX = min(minX, point.x)
+-            minY = min(minY, point.y)
+-            maxX = max(maxX, point.x)
+-            maxY = max(maxY, point.y)
+-        }
+-        let frame = BoardRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+-        let item = BoardItem(id: id, kind: .stroke, frame: frame,
+-                             points: worldPoints.map { normalized($0, in: frame) }, style: style)
+-        try BoardValidation.item(item)
+-        return item
+-    }
+-
+-    public static func hitTest(_ item: BoardItem, at point: BoardPoint, tolerance: Double) throws -> Bool {
+-        try BoardValidation.item(item)
+-        try BoardValidation.point(point)
+-        guard tolerance.isFinite, tolerance >= 0 else { throw BoardError.invalid("Selection tolerance must be finite and nonnegative.") }
+-        switch item.kind {
+-        case .rectangle, .text:
+-            return point.x >= item.frame.minX - tolerance && point.x <= item.frame.maxX + tolerance
+-                && point.y >= item.frame.minY - tolerance && point.y <= item.frame.maxY + tolerance
+-        case .ellipse:
+-            let radiusX = item.frame.width / 2 + tolerance
+-            let radiusY = item.frame.height / 2 + tolerance
+-            let dx = (point.x - item.frame.center.x) / radiusX
+-            let dy = (point.y - item.frame.center.y) / radiusY
+-            return dx * dx + dy * dy <= 1
+-        case .stroke, .arrow:
+-            let worldPoints = item.points.map { world($0, in: item.frame) }
+-            let reach = tolerance + item.style.strokeWidth / 2
+-            for index in 1..<worldPoints.count {
+-                if distance(from: point, toSegmentFrom: worldPoints[index - 1], to: worldPoints[index]) <= reach { return true }
+-            }
+-            if item.kind == .arrow {
+-                let wings = try arrowWings(from: worldPoints[0], to: worldPoints[1], width: item.style.strokeWidth)
+-                return wings.contains { distance(from: point, toSegmentFrom: worldPoints[1], to: $0) <= reach }
+-            }
+-            return false
+-        }
+-    }
+-
+-    public static func bounds(of items: [BoardItem]) throws -> BoardRect? {
+-        guard items.count <= BoardValidation.maximumItems else { throw BoardError.invalid("A board can contain at most 500 objects.") }
+-        var result: BoardRect?
+-        for item in items {
+-            try BoardValidation.item(item)
+-            if let prior = result {
+-                let x = min(prior.minX, item.frame.minX), y = min(prior.minY, item.frame.minY)
+-                result = BoardRect(x: x, y: y, width: max(prior.maxX, item.frame.maxX) - x,
+-                                   height: max(prior.maxY, item.frame.maxY) - y)
+-            } else { result = item.frame }
+-        }
+-        return result
+-    }
+-
+-    static func world(_ point: BoardPoint, in frame: BoardRect) -> BoardPoint {
+-        BoardPoint(x: frame.x + point.x * frame.width, y: frame.y + point.y * frame.height)
+-    }
+-
+-    /// Shared native/SVG arrowhead geometry; a zero-length arrow has no wings.
+-    public static func arrowWings(from start: BoardPoint, to end: BoardPoint, width: Double) throws -> [BoardPoint] {
+-        try BoardValidation.point(start)
+-        try BoardValidation.point(end)
+-        guard width.isFinite, (1...12).contains(width) else { throw BoardError.invalid("Arrow stroke width must be 1–12.") }
+-        let dx = end.x - start.x, dy = end.y - start.y
+-        let length = hypot(dx, dy)
+-        guard length > 0 else { return [] }
+-        let head = min(length, 10 + width * 2)
+-        let ux = dx / length, uy = dy / length
+-        return [-1.0, 1.0].map { direction in
+-            BoardPoint(x: end.x - head * ux + direction * head * uy / 2,
+-                       y: end.y - head * uy - direction * head * ux / 2)
+-        }
+-    }
+-
+-    private static func normalized(_ point: BoardPoint, in frame: BoardRect) -> BoardPoint {
+-        BoardPoint(x: (point.x - frame.x) / frame.width, y: (point.y - frame.y) / frame.height)
+-    }
+-
+-    private static func distance(from point: BoardPoint, toSegmentFrom start: BoardPoint, to end: BoardPoint) -> Double {
+-        let dx = end.x - start.x, dy = end.y - start.y
+-        let squaredLength = dx * dx + dy * dy
+-        guard squaredLength > 0 else { return hypot(point.x - start.x, point.y - start.y) }
+-        let t = max(0, min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / squaredLength))
+-        return hypot(point.x - (start.x + t * dx), point.y - (start.y + t * dy))
+-    }
+-}
+diff --git a/Sources/BoardCore/BoardHistory.swift b/Sources/BoardCore/BoardHistory.swift
+deleted file mode 100644
+index 7f7774477b193abb5fb61bbb5e3068eff121cf64..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/BoardHistory.swift
++++ /dev/null
+@@ -1,143 +0,0 @@
+-import Foundation
+-
+-public enum BoardEdit: Equatable, Sendable {
+-    case add(BoardItem)
+-    case replace(BoardItem)
+-    case delete(UUID)
+-    case duplicate(id: UUID, newID: UUID, offset: BoardPoint)
+-    case bringToFront(UUID)
+-    case sendToBack(UUID)
+-    case move(ids: [UUID], offset: BoardPoint)
+-    case deleteMany([UUID])
+-    case duplicateMany(ids: [UUID], newIDs: [UUID], offset: BoardPoint)
+-    case bringToFrontMany([UUID])
+-    case sendToBackMany([UUID])
+-    case rename(String)
+-}
+-
+-public struct BoardHistory: Sendable {
+-    public private(set) var board: Board
+-    private var past: [Board] = []
+-    private var future: [Board] = []
+-
+-    public init(board: Board = Board()) throws {
+-        _ = try BoardCodec.encode(board)
+-        self.board = board
+-    }
+-
+-    public var canUndo: Bool { !past.isEmpty }
+-    public var canRedo: Bool { !future.isEmpty }
+-
+-    public mutating func perform(_ edit: BoardEdit, expectedRevision: Int) throws {
+-        try checkRevision(expectedRevision)
+-        var candidate = board
+-        switch edit {
+-        case .add(let item):
+-            candidate.items.append(item)
+-        case .replace(let item):
+-            let index = try index(of: item.id)
+-            candidate.items[index] = item
+-        case .delete(let id):
+-            candidate.items.remove(at: try index(of: id))
+-        case .duplicate(let id, let newID, let offset):
+-            try BoardValidation.point(offset)
+-            var item = board.items[try index(of: id)]
+-            item.id = newID
+-            item.frame.x += offset.x
+-            item.frame.y += offset.y
+-            candidate.items.append(item)
+-        case .bringToFront(let id):
+-            let item = candidate.items.remove(at: try index(of: id))
+-            candidate.items.append(item)
+-        case .sendToBack(let id):
+-            let item = candidate.items.remove(at: try index(of: id))
+-            candidate.items.insert(item, at: 0)
+-        case .move(let ids, let offset):
+-            let selected = try selection(ids)
+-            try BoardGeometry.validateTranslation(offset)
+-            candidate.items = try board.items.map { item in
+-                guard selected.contains(item.id) else { return item }
+-                return try BoardGeometry.translated(item, by: offset)
+-            }
+-        case .deleteMany(let ids):
+-            let selected = try selection(ids)
+-            candidate.items.removeAll { selected.contains($0.id) }
+-        case .duplicateMany(let ids, let newIDs, let offset):
+-            guard ids.count == newIDs.count else { throw BoardError.invalid("Every duplicated object needs one new ID.") }
+-            _ = try selection(ids)
+-            try BoardGeometry.validateTranslation(offset)
+-            let replacements = Set(newIDs)
+-            guard replacements.count == newIDs.count,
+-                  replacements.isDisjoint(with: Set(board.items.map(\.id))) else {
+-                throw BoardError.invalid("Duplicated objects need unique new IDs that are not already on the board.")
+-            }
+-            let mapping = Dictionary(uniqueKeysWithValues: zip(ids, newIDs))
+-            for item in board.items {
+-                guard let newID = mapping[item.id] else { continue }
+-                var copy = try BoardGeometry.translated(item, by: offset)
+-                copy.id = newID
+-                candidate.items.append(copy)
+-            }
+-        case .bringToFrontMany(let ids):
+-            let selected = try selection(ids)
+-            candidate.items = board.items.filter { !selected.contains($0.id) }
+-                + board.items.filter { selected.contains($0.id) }
+-        case .sendToBackMany(let ids):
+-            let selected = try selection(ids)
+-            candidate.items = board.items.filter { selected.contains($0.id) }
+-                + board.items.filter { !selected.contains($0.id) }
+-        case .rename(let title):
+-            candidate.title = title
+-        }
+-        guard candidate != board else { return }
+-        candidate.revision = try nextRevision()
+-        _ = try BoardCodec.encode(candidate)
+-        past.append(board)
+-        if past.count > 20 { past.removeFirst() }
+-        future.removeAll()
+-        board = candidate
+-    }
+-
+-    public mutating func undo(expectedRevision: Int) throws {
+-        try checkRevision(expectedRevision)
+-        guard var candidate = past.last else { throw BoardError.historyUnavailable }
+-        candidate.revision = try nextRevision()
+-        _ = try BoardCodec.encode(candidate)
+-        future.append(board)
+-        past.removeLast()
+-        board = candidate
+-    }
+-
+-    public mutating func redo(expectedRevision: Int) throws {
+-        try checkRevision(expectedRevision)
+-        guard var candidate = future.last else { throw BoardError.historyUnavailable }
+-        candidate.revision = try nextRevision()
+-        _ = try BoardCodec.encode(candidate)
+-        past.append(board)
+-        future.removeLast()
+-        board = candidate
+-    }
+-
+-    private func index(of id: UUID) throws -> Int {
+-        guard let index = board.items.firstIndex(where: { $0.id == id }) else { throw BoardError.missingItem }
+-        return index
+-    }
+-
+-    private func selection(_ ids: [UUID]) throws -> Set<UUID> {
+-        guard ids.count <= BoardValidation.maximumItems else { throw BoardError.invalid("A selection can contain at most 500 objects.") }
+-        let selected = Set(ids)
+-        guard selected.count == ids.count else { throw BoardError.invalid("A selection cannot repeat an object ID.") }
+-        guard selected.isSubset(of: Set(board.items.map(\.id))) else { throw BoardError.missingItem }
+-        return selected
+-    }
+-
+-    private func checkRevision(_ expected: Int) throws {
+-        guard expected == board.revision else { throw BoardError.staleRevision }
+-    }
+-
+-    private func nextRevision() throws -> Int {
+-        let (revision, overflow) = board.revision.addingReportingOverflow(1)
+-        guard !overflow else { throw BoardError.revisionOverflow }
+-        return revision
+-    }
+-}
+diff --git a/Sources/BoardCore/BoardSVG.swift b/Sources/BoardCore/BoardSVG.swift
+deleted file mode 100644
+index d05e2f07a82dff72d4e742710a25b0e123401a5d..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/BoardSVG.swift
++++ /dev/null
+@@ -1,59 +0,0 @@
+-import Foundation
+-
+-public enum BoardSVG {
+-    public static func encode(_ board: Board) throws -> Data {
+-        // Export obeys the same complete-state and size boundary as native saves.
+-        _ = try BoardCodec.encode(board)
+-        let bounds = try BoardGeometry.bounds(of: board.items)
+-        let viewBox = bounds.map { BoardRect(x: $0.x - 40, y: $0.y - 40, width: $0.width + 80, height: $0.height + 80) }
+-            ?? BoardRect(x: 0, y: 0, width: 1024, height: 768)
+-        var lines = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+-                     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"\(n(viewBox.x)) \(n(viewBox.y)) \(n(viewBox.width)) \(n(viewBox.height))\" width=\"\(n(viewBox.width))\" height=\"\(n(viewBox.height))\" role=\"img\">",
+-                     "<title>\(escape(board.title))</title>"]
+-        for item in board.items { lines.append(try element(item)) }
+-        lines.append("</svg>")
+-        return Data(lines.joined(separator: "\n").utf8)
+-    }
+-
+-    private static func element(_ item: BoardItem) throws -> String {
+-        let frame = item.frame
+-        let color = item.style.ink.svgColor
+-        let stroke = "stroke=\"\(color)\" stroke-width=\"\(n(item.style.strokeWidth))\" stroke-linecap=\"round\" stroke-linejoin=\"round\""
+-        let fill = item.style.fill ? "fill=\"\(color)\" fill-opacity=\"0.15\"" : "fill=\"none\""
+-        switch item.kind {
+-        case .rectangle:
+-            return "<rect x=\"\(n(frame.x))\" y=\"\(n(frame.y))\" width=\"\(n(frame.width))\" height=\"\(n(frame.height))\" \(stroke) \(fill)/>"
+-        case .ellipse:
+-            return "<ellipse cx=\"\(n(frame.center.x))\" cy=\"\(n(frame.center.y))\" rx=\"\(n(frame.width / 2))\" ry=\"\(n(frame.height / 2))\" \(stroke) \(fill)/>"
+-        case .stroke, .arrow:
+-            let points = item.points.map { BoardGeometry.world($0, in: frame) }
+-            let line = "<polyline points=\"\(pairs(points))\" \(stroke) fill=\"none\"/>"
+-            guard item.kind == .arrow else { return line }
+-            let wings = try BoardGeometry.arrowWings(from: points[0], to: points[1], width: item.style.strokeWidth)
+-            guard wings.count == 2 else { return line }
+-            return line + "\n<polyline points=\"\(pairs([wings[0], points[1], wings[1]]))\" \(stroke) fill=\"none\"/>"
+-        case .text:
+-            let clipID = "text-\(item.id.uuidString)"
+-            let content = item.text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+-                .components(separatedBy: "\n").enumerated().map { index, line in
+-                    "<tspan x=\"\(n(frame.x))\" dy=\"\(n(index == 0 ? 0 : item.style.fontSize * 1.25))\">\(escape(line))</tspan>"
+-                }.joined()
+-            return "<defs><clipPath id=\"\(clipID)\"><rect x=\"\(n(frame.x))\" y=\"\(n(frame.y))\" width=\"\(n(frame.width))\" height=\"\(n(frame.height))\"/></clipPath></defs>\n"
+-                + "<text x=\"\(n(frame.x))\" y=\"\(n(frame.y + item.style.fontSize))\" fill=\"\(color)\" font-family=\"system-ui,sans-serif\" font-size=\"\(n(item.style.fontSize))\" xml:space=\"preserve\" clip-path=\"url(#\(clipID))\">\(content)</text>"
+-        }
+-    }
+-
+-    private static func pairs(_ points: [BoardPoint]) -> String {
+-        points.map { "\(n($0.x)),\(n($0.y))" }.joined(separator: " ")
+-    }
+-
+-    private static func n(_ value: Double) -> String { value == 0 ? "0" : String(value) }
+-
+-    private static func escape(_ text: String) -> String {
+-        text.replacingOccurrences(of: "&", with: "&amp;")
+-            .replacingOccurrences(of: "<", with: "&lt;")
+-            .replacingOccurrences(of: ">", with: "&gt;")
+-            .replacingOccurrences(of: "\"", with: "&quot;")
+-            .replacingOccurrences(of: "'", with: "&apos;")
+-    }
+-}
+diff --git a/Sources/BoardCore/JSONStructure.swift b/Sources/BoardCore/JSONStructure.swift
+deleted file mode 100644
+index cf6a05035d49f7101c177dd243f83d0e9a7eac27..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/JSONStructure.swift
++++ /dev/null
+@@ -1,61 +0,0 @@
+-import Foundation
+-
+-/// An iterative lexical guard runs before Foundation's recursive JSON parser.
+-/// It bounds nesting and retains keys that dictionary decoding would collapse.
+-enum JSONStructure {
+-    private struct Frame {
+-        let isObject: Bool
+-        var expectsKey: Bool
+-        var keys: Set<String> = []
+-    }
+-
+-    static func validate(_ data: Data) throws {
+-        let bytes = Array(data)
+-        var frames: [Frame] = []
+-        var index = 0
+-        let keyDecoder = JSONDecoder()
+-        while index < bytes.count {
+-            switch bytes[index] {
+-            case 0x7b, 0x5b:
+-                guard frames.count < 16 else { throw invalid("The board JSON is nested too deeply.") }
+-                let isObject = bytes[index] == 0x7b
+-                frames.append(Frame(isObject: isObject, expectsKey: isObject))
+-                index += 1
+-            case 0x7d, 0x5d:
+-                guard let last = frames.last, last.isObject == (bytes[index] == 0x7d) else { throw invalid("The board JSON has mismatched containers.") }
+-                frames.removeLast()
+-                index += 1
+-            case 0x2c:
+-                if let last = frames.indices.last, frames[last].isObject { frames[last].expectsKey = true }
+-                index += 1
+-            case 0x3a:
+-                if let last = frames.indices.last, frames[last].isObject { frames[last].expectsKey = false }
+-                index += 1
+-            case 0x22:
+-                let end = try stringEnd(in: bytes, from: index)
+-                if let last = frames.indices.last, frames[last].isObject && frames[last].expectsKey {
+-                    let key = try keyDecoder.decode(String.self, from: Data(bytes[index...end]))
+-                    guard key.utf8.count <= 64, frames[last].keys.count < 32 else { throw invalid("The board JSON contains unsupported fields.") }
+-                    guard frames[last].keys.insert(key).inserted else { throw invalid("The board JSON contains duplicate fields.") }
+-                    frames[last].expectsKey = false
+-                }
+-                index = end + 1
+-            default:
+-                index += 1
+-            }
+-        }
+-        guard frames.isEmpty else { throw invalid("The board JSON is incomplete.") }
+-    }
+-
+-    private static func stringEnd(in bytes: [UInt8], from start: Int) throws -> Int {
+-        var index = start + 1
+-        while index < bytes.count {
+-            if bytes[index] == 0x5c { index += 2 }
+-            else if bytes[index] == 0x22 { return index }
+-            else { index += 1 }
+-        }
+-        throw invalid("The board JSON contains an unfinished string.")
+-    }
+-
+-    private static func invalid(_ message: String) -> BoardError { .invalid(message) }
+-}
+diff --git a/Sources/BoardCore/Models.swift b/Sources/BoardCore/Models.swift
+deleted file mode 100644
+index 5ceccf14049dcd4fd8d3a6bc283dae06ed152ac6..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/Models.swift
++++ /dev/null
+@@ -1,115 +0,0 @@
+-import Foundation
+-
+-public struct BoardPoint: Codable, Equatable, Hashable, Sendable {
+-    public var x: Double
+-    public var y: Double
+-
+-    public init(x: Double = 0, y: Double = 0) {
+-        self.x = x
+-        self.y = y
+-    }
+-}
+-
+-public struct BoardRect: Codable, Equatable, Hashable, Sendable {
+-    public var x: Double
+-    public var y: Double
+-    public var width: Double
+-    public var height: Double
+-
+-    public init(x: Double = 0, y: Double = 0, width: Double = 1, height: Double = 1) {
+-        self.x = x
+-        self.y = y
+-        self.width = width
+-        self.height = height
+-    }
+-
+-    public var minX: Double { x }
+-    public var minY: Double { y }
+-    public var maxX: Double { x + width }
+-    public var maxY: Double { y + height }
+-    public var center: BoardPoint { BoardPoint(x: x + width / 2, y: y + height / 2) }
+-}
+-
+-public enum BoardKind: String, Codable, CaseIterable, Hashable, Sendable {
+-    case stroke, rectangle, ellipse, arrow, text
+-}
+-
+-public enum BoardInk: String, Codable, CaseIterable, Hashable, Sendable {
+-    case graphite, teal, blue, orange, rose
+-
+-    public var svgColor: String {
+-        switch self {
+-        case .graphite: return "#243247"
+-        case .teal: return "#087F8C"
+-        case .blue: return "#2563EB"
+-        case .orange: return "#C66A13"
+-        case .rose: return "#BE3B65"
+-        }
+-    }
+-}
+-
+-public struct BoardStyle: Codable, Equatable, Hashable, Sendable {
+-    public var ink: BoardInk
+-    public var fill: Bool
+-    public var strokeWidth: Double
+-    public var fontSize: Double
+-
+-    public init(ink: BoardInk = .graphite, fill: Bool = false, strokeWidth: Double = 3, fontSize: Double = 24) {
+-        self.ink = ink
+-        self.fill = fill
+-        self.strokeWidth = strokeWidth
+-        self.fontSize = fontSize
+-    }
+-}
+-
+-public struct BoardItem: Codable, Equatable, Hashable, Identifiable, Sendable {
+-    public var id: UUID
+-    public var kind: BoardKind
+-    public var frame: BoardRect
+-    public var points: [BoardPoint]
+-    public var text: String
+-    public var style: BoardStyle
+-
+-    public init(id: UUID = UUID(), kind: BoardKind = .rectangle, frame: BoardRect = BoardRect(), points: [BoardPoint] = [], text: String = "", style: BoardStyle = BoardStyle()) {
+-        self.id = id
+-        self.kind = kind
+-        self.frame = frame
+-        self.points = points
+-        self.text = text
+-        self.style = style
+-    }
+-}
+-
+-public struct Board: Codable, Equatable, Sendable {
+-    public var version: Int
+-    public var id: UUID
+-    public var title: String
+-    public var revision: Int
+-    public var items: [BoardItem]
+-
+-    public init(version: Int = 1, id: UUID = UUID(), title: String = "Untitled Board", revision: Int = 0, items: [BoardItem] = []) {
+-        self.version = version
+-        self.id = id
+-        self.title = title
+-        self.revision = revision
+-        self.items = items
+-    }
+-}
+-
+-public enum BoardError: Error, Equatable, LocalizedError, Sendable {
+-    case invalid(String)
+-    case staleRevision
+-    case missingItem
+-    case historyUnavailable
+-    case revisionOverflow
+-
+-    public var errorDescription: String? {
+-        switch self {
+-        case .invalid(let message): return message
+-        case .staleRevision: return "The board changed. Try the action again on its current state."
+-        case .missingItem: return "That object is no longer on the board."
+-        case .historyUnavailable: return "There is no matching history action available."
+-        case .revisionOverflow: return "This board has reached its revision limit. Export or copy its contents to a new board."
+-        }
+-    }
+-}
+diff --git a/Sources/BoardCore/Validation.swift b/Sources/BoardCore/Validation.swift
+deleted file mode 100644
+index 50f096a38451ed293a194ad7d75952fa58eb9663..0000000000000000000000000000000000000000
+--- a/Sources/BoardCore/Validation.swift
++++ /dev/null
+@@ -1,77 +0,0 @@
+-import Foundation
+-
+-enum BoardValidation {
+-    static let maximumBytes = 4 * 1024 * 1024
+-    static let maximumItems = 500
+-    static let maximumPoints = 50_000
+-
+-    static func board(_ board: Board) throws {
+-        guard board.version == 1 else { throw BoardError.invalid("This board version is not supported.") }
+-        guard board.revision >= 0 else { throw BoardError.invalid("Board revisions cannot be negative.") }
+-        try title(board.title)
+-        guard board.items.count <= maximumItems else { throw BoardError.invalid("A board can contain at most 500 objects.") }
+-        var ids = Set<UUID>()
+-        var pointCount = 0
+-        for item in board.items {
+-            guard ids.insert(item.id).inserted else { throw BoardError.invalid("The board contains duplicate object IDs.") }
+-            try self.item(item)
+-            pointCount += item.points.count
+-            guard pointCount <= maximumPoints else { throw BoardError.invalid("A board can contain at most 50000 points.") }
+-        }
+-    }
+-
+-    static func title(_ title: String) throws {
+-        guard title.utf8.count <= 4096, title.count <= 80,
+-              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+-              isXMLText(title) else { throw BoardError.invalid("Use a board title of 1–80 characters without unsupported control characters.") }
+-    }
+-
+-    static func item(_ item: BoardItem) throws {
+-        try rect(item.frame)
+-        try style(item.style)
+-        switch item.kind {
+-        case .stroke:
+-            guard (2...10_000).contains(item.points.count), item.text.isEmpty else { throw BoardError.invalid("A stroke needs 2–10000 points and no text.") }
+-        case .arrow:
+-            guard item.points.count == 2, item.text.isEmpty else { throw BoardError.invalid("An arrow needs exactly two points and no text.") }
+-        case .rectangle, .ellipse:
+-            guard item.points.isEmpty, item.text.isEmpty else { throw BoardError.invalid("Shapes cannot contain points or text.") }
+-        case .text:
+-            guard item.points.isEmpty, item.text.utf8.count <= 65_536, item.text.count <= 1000,
+-                  isXMLText(item.text) else { throw BoardError.invalid("Text objects support at most 1000 characters without unsupported control characters.") }
+-        }
+-        for point in item.points {
+-            guard point.x.isFinite, point.y.isFinite, (0...1).contains(point.x), (0...1).contains(point.y) else {
+-                throw BoardError.invalid("Object points must be normalized within their frame.")
+-            }
+-        }
+-    }
+-
+-    static func point(_ point: BoardPoint) throws {
+-        guard coordinate(point.x), coordinate(point.y) else { throw BoardError.invalid("Board coordinates must be finite and within −100000…100000.") }
+-    }
+-
+-    static func rect(_ rect: BoardRect) throws {
+-        guard coordinate(rect.x), coordinate(rect.y), coordinate(rect.maxX), coordinate(rect.maxY),
+-              rect.width.isFinite, rect.height.isFinite, (1...200_000).contains(rect.width), (1...200_000).contains(rect.height) else {
+-            throw BoardError.invalid("Object frames must have positive bounded dimensions and finite board edges.")
+-        }
+-    }
+-
+-    static func style(_ style: BoardStyle) throws {
+-        guard style.strokeWidth.isFinite, (1...12).contains(style.strokeWidth),
+-              style.fontSize.isFinite, (12...96).contains(style.fontSize) else { throw BoardError.invalid("Stroke width must be 1–12 and text size 12–96.") }
+-    }
+-
+-    private static func coordinate(_ value: Double) -> Bool {
+-        value.isFinite && (-100_000...100_000).contains(value)
+-    }
+-
+-    private static func isXMLText(_ value: String) -> Bool {
+-        value.unicodeScalars.allSatisfy {
+-            let scalar = $0.value
+-            return scalar == 9 || scalar == 10 || scalar == 13 || (0x20...0xD7FF).contains(scalar)
+-                || (0xE000...0xFFFD).contains(scalar) || (0x10000...0x10FFFF).contains(scalar)
+-        }
+-    }
+-}
+diff --git a/Tests/BoardCoreTests b/Tests/BoardCoreTests
+new file mode 120000
+index 0000000000000000000000000000000000000000..81d15a36c256ec3b317fae14749419b569758738
+--- /dev/null
++++ b/Tests/BoardCoreTests
+@@ -0,0 +1 @@
++../vendor/wearables-kit/packages/board-core/Tests/BoardCoreTests
+\ No newline at end of file
+diff --git a/Tests/BoardCoreTests/BoardBatchEditingTests.swift b/Tests/BoardCoreTests/BoardBatchEditingTests.swift
+deleted file mode 100644
+index 09b4b1e8b96a6d30f8df2afc03849eb320af044e..0000000000000000000000000000000000000000
+--- a/Tests/BoardCoreTests/BoardBatchEditingTests.swift
++++ /dev/null
+@@ -1,262 +0,0 @@
+-import Foundation
+-import XCTest
+-import BoardCore
+-
+-final class BoardBatchEditingTests: XCTestCase {
+-    func testTranslatedItemPreservesPayloadAndRejectsInvalidGeometry() throws {
+-        let arrow = try BoardGeometry.shape(id: BoardFixtures.id(2), kind: .arrow,
+-                                             from: .init(x: 90, y: 80), to: .init(x: 10, y: 20))
+-        for item in [BoardFixtures.stroke(), arrow, BoardFixtures.text(3, content: "A note")] {
+-            let moved = try BoardGeometry.translated(item, by: .init(x: 7, y: -9))
+-            XCTAssertEqual(moved.id, item.id)
+-            XCTAssertEqual(moved.kind, item.kind)
+-            XCTAssertEqual(moved.frame, BoardRect(x: item.frame.x + 7, y: item.frame.y - 9,
+-                                                 width: item.frame.width, height: item.frame.height))
+-            XCTAssertEqual(moved.points, item.points)
+-            XCTAssertEqual(moved.text, item.text)
+-            XCTAssertEqual(moved.style, item.style)
+-        }
+-        var invalid = BoardFixtures.rectangle()
+-        invalid.frame.width = 0
+-        XCTAssertThrowsError(try BoardGeometry.translated(invalid, by: .init()))
+-        invalid = BoardFixtures.stroke()
+-        invalid.points[0].x = 2
+-        XCTAssertThrowsError(try BoardGeometry.translated(invalid, by: .init()))
+-    }
+-
+-    func testMoveSelectionPreservesRelativePositionsAndNormalizedPayload() throws {
+-        let untouched = BoardFixtures.rectangle()
+-        let stroke = BoardFixtures.stroke(2)
+-        let arrow = try BoardGeometry.shape(id: BoardFixtures.id(3), kind: .arrow,
+-                                             from: .init(x: 100, y: 80), to: .init(x: 10, y: 20))
+-        let text = BoardFixtures.text(4, content: "Keep this text")
+-        let items = [untouched, stroke, arrow, text]
+-        var history = try BoardHistory(board: Board(items: items))
+-        try history.perform(.move(ids: [text.id, arrow.id, stroke.id], offset: .init(x: 25, y: -15)), expectedRevision: 0)
+-        XCTAssertEqual(history.board.revision, 1)
+-        XCTAssertEqual(history.board.items.map(\.id), items.map(\.id))
+-        XCTAssertEqual(history.board.items[0], untouched)
+-        XCTAssertEqual(history.board.items[1].frame, BoardRect(x: 25, y: -15, width: 100, height: 100))
+-        XCTAssertEqual(history.board.items[2].frame, BoardRect(x: 35, y: 5, width: 90, height: 60))
+-        XCTAssertEqual(history.board.items[3].frame, BoardRect(x: 25, y: -15, width: 200, height: 100))
+-        for index in 1...3 {
+-            XCTAssertEqual(history.board.items[index].points, items[index].points)
+-            XCTAssertEqual(history.board.items[index].text, items[index].text)
+-            XCTAssertEqual(history.board.items[index].style, items[index].style)
+-        }
+-        let moved = history.board.items
+-        try history.undo(expectedRevision: 1)
+-        XCTAssertEqual(history.board.items, items)
+-        XCTAssertFalse(history.canUndo)
+-        try history.redo(expectedRevision: 2)
+-        XCTAssertEqual(history.board.items, moved)
+-    }
+-
+-    func testMoveSupportsFiniteFullPlaneOffsets() throws {
+-        let item = BoardItem(id: BoardFixtures.id(1), frame: .init(x: -100_000, y: 0, width: 1, height: 1))
+-        var history = try BoardHistory(board: Board(items: [item]))
+-        try history.perform(.move(ids: [item.id], offset: .init(x: 199_999)), expectedRevision: 0)
+-        XCTAssertEqual(history.board.items[0].frame, BoardRect(x: 99_999, y: 0, width: 1, height: 1))
+-        XCTAssertEqual(history.board.revision, 1)
+-    }
+-
+-    func testBatchTranslationFailuresPreserveTheWholeBoardAndRedo() throws {
+-        let first = BoardFixtures.rectangle()
+-        let edge = BoardItem(id: BoardFixtures.id(2), frame: .init(x: 99_990, y: 0, width: 10, height: 1))
+-        var history = try BoardHistory(board: Board(items: [first, edge]))
+-        try history.perform(.rename("A change"), expectedRevision: 0)
+-        try history.undo(expectedRevision: 1)
+-        let before = history.board
+-        for offset in [BoardPoint(x: 1), BoardPoint(x: .nan), BoardPoint(y: .infinity),
+-                       BoardPoint(x: Double.greatestFiniteMagnitude)] {
+-            for edit in [BoardEdit.move(ids: [first.id, edge.id], offset: offset),
+-                         .duplicateMany(ids: [first.id, edge.id], newIDs: [BoardFixtures.id(3), BoardFixtures.id(4)], offset: offset)] {
+-                XCTAssertThrowsError(try history.perform(edit, expectedRevision: 2))
+-                XCTAssertEqual(history.board, before)
+-                XCTAssertFalse(history.canUndo)
+-                XCTAssertTrue(history.canRedo)
+-            }
+-        }
+-        try history.redo(expectedRevision: 2)
+-        XCTAssertEqual(history.board.title, "A change")
+-    }
+-
+-    func testBatchSelectionRejectsMissingAndRepeatedIDs() throws {
+-        let item = BoardFixtures.rectangle()
+-        var history = try BoardHistory(board: Board(items: [item]))
+-        let before = history.board
+-        for ids in [[item.id, BoardFixtures.id(2)], [item.id, item.id]] {
+-            for edit in [BoardEdit.move(ids: ids, offset: .init()), .deleteMany(ids),
+-                         .duplicateMany(ids: ids, newIDs: [BoardFixtures.id(3), BoardFixtures.id(4)], offset: .init()),
+-                         .bringToFrontMany(ids), .sendToBackMany(ids)] {
+-                XCTAssertThrowsError(try history.perform(edit, expectedRevision: 0))
+-                XCTAssertEqual(history.board, before)
+-                XCTAssertFalse(history.canUndo)
+-                XCTAssertFalse(history.canRedo)
+-            }
+-        }
+-    }
+-
+-    func testDuplicateSelectionUsesExplicitMappingAndOriginalZOrder() throws {
+-        let first = BoardFixtures.stroke()
+-        let middle = BoardFixtures.rectangle(2)
+-        let last = BoardFixtures.text(3, content: "Selected text")
+-        let originals = [first, middle, last]
+-        var history = try BoardHistory(board: Board(items: originals))
+-        try history.perform(.duplicateMany(ids: [last.id, first.id],
+-                                           newIDs: [BoardFixtures.id(30), BoardFixtures.id(10)],
+-                                           offset: .init(x: -20, y: 30)), expectedRevision: 0)
+-        XCTAssertEqual(Array(history.board.items.prefix(3)), originals)
+-        XCTAssertEqual(history.board.items.map(\.id), [first.id, middle.id, last.id, BoardFixtures.id(10), BoardFixtures.id(30)])
+-        let firstCopy = history.board.items[3], lastCopy = history.board.items[4]
+-        XCTAssertEqual(firstCopy.frame, BoardRect(x: -20, y: 30, width: 100, height: 100))
+-        XCTAssertEqual(lastCopy.frame, BoardRect(x: -20, y: 30, width: 200, height: 100))
+-        XCTAssertEqual(firstCopy.points, first.points)
+-        XCTAssertEqual(firstCopy.style, first.style)
+-        XCTAssertEqual(lastCopy.text, last.text)
+-        XCTAssertEqual(lastCopy.style, last.style)
+-        XCTAssertEqual(history.board.revision, 1)
+-        try history.undo(expectedRevision: 1)
+-        XCTAssertEqual(history.board.items, originals)
+-        XCTAssertFalse(history.canUndo)
+-        try history.redo(expectedRevision: 2)
+-        XCTAssertEqual(history.board.items.count, 5)
+-    }
+-
+-    func testDuplicateSelectionRejectsCardinalityAndCollidingIDs() throws {
+-        let items = [BoardFixtures.rectangle(), BoardFixtures.rectangle(2)]
+-        var history = try BoardHistory(board: Board(items: items))
+-        let before = history.board
+-        for ids in [[BoardFixtures.id(3)], [BoardFixtures.id(3), BoardFixtures.id(3)],
+-                    [BoardFixtures.id(3), items[0].id]] {
+-            XCTAssertThrowsError(try history.perform(.duplicateMany(ids: items.map(\.id), newIDs: ids, offset: .init()), expectedRevision: 0))
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertFalse(history.canUndo)
+-        }
+-        XCTAssertThrowsError(try history.perform(.duplicateMany(ids: [], newIDs: [BoardFixtures.id(3)], offset: .init()), expectedRevision: 0))
+-        XCTAssertEqual(history.board, before)
+-    }
+-
+-    func testDuplicateSelectionObjectLimitPreservesRedo() throws {
+-        let items = (1...500).map { BoardFixtures.rectangle($0) }
+-        var history = try BoardHistory(board: Board(items: items))
+-        try history.perform(.rename("A change"), expectedRevision: 0)
+-        try history.undo(expectedRevision: 1)
+-        let before = history.board
+-        XCTAssertThrowsError(try history.perform(.duplicateMany(ids: [items[0].id], newIDs: [BoardFixtures.id(501)], offset: .init()), expectedRevision: 2))
+-        XCTAssertEqual(history.board, before)
+-        XCTAssertTrue(history.canRedo)
+-        XCTAssertFalse(history.canUndo)
+-    }
+-
+-    func testDuplicateSelectionPointLimitPreservesBoardAndHistory() throws {
+-        let items = (1...5).map { BoardFixtures.stroke($0, count: 10_000) }
+-        var history = try BoardHistory(board: Board(items: items))
+-        let before = history.board
+-        XCTAssertThrowsError(try history.perform(.duplicateMany(ids: [items[0].id], newIDs: [BoardFixtures.id(6)], offset: .init()), expectedRevision: 0))
+-        XCTAssertEqual(history.board, before)
+-        XCTAssertFalse(history.canUndo)
+-        XCTAssertFalse(history.canRedo)
+-    }
+-
+-    func testBatchCandidateMustFitEncodedByteCap() throws {
+-        var board = try BoardFixtures.exactSizeBoard(revision: 0)
+-        board.items.removeLast()
+-        var history = try BoardHistory(board: board)
+-        let before = history.board
+-        XCTAssertThrowsError(try history.perform(.duplicateMany(ids: [board.items[0].id],
+-                                                               newIDs: [BoardFixtures.id(501)], offset: .init()), expectedRevision: 0)) {
+-            XCTAssertEqual($0 as? BoardError, .invalid("Board documents must be at most 4 MB."))
+-        }
+-        XCTAssertEqual(history.board, before)
+-        XCTAssertFalse(history.canUndo)
+-    }
+-
+-    func testDeleteSelectionIsOneUndoableRevision() throws {
+-        let items = (1...4).map { BoardFixtures.rectangle($0) }
+-        var history = try BoardHistory(board: Board(items: items))
+-        try history.perform(.deleteMany([items[2].id, items[0].id]), expectedRevision: 0)
+-        XCTAssertEqual(history.board.items, [items[1], items[3]])
+-        XCTAssertEqual(history.board.revision, 1)
+-        try history.undo(expectedRevision: 1)
+-        XCTAssertEqual(history.board.items, items)
+-        XCTAssertFalse(history.canUndo)
+-        try history.redo(expectedRevision: 2)
+-        XCTAssertEqual(history.board.items, [items[1], items[3]])
+-    }
+-
+-    func testFrontBackStablePartitionsBothCohorts() throws {
+-        let items = (1...5).map { BoardFixtures.rectangle($0) }
+-        var history = try BoardHistory(board: Board(items: items))
+-        try history.perform(.bringToFrontMany([items[2].id, items[0].id]), expectedRevision: 0)
+-        XCTAssertEqual(history.board.items, [items[1], items[3], items[4], items[0], items[2]])
+-        try history.perform(.sendToBackMany([items[2].id, items[0].id]), expectedRevision: 1)
+-        XCTAssertEqual(history.board.items, [items[0], items[2], items[1], items[3], items[4]])
+-        try history.undo(expectedRevision: 2)
+-        XCTAssertEqual(history.board.items, [items[1], items[3], items[4], items[0], items[2]])
+-    }
+-
+-    func testEmptyAndAlreadyAppliedSelectionsPreserveRedoAndRevision() throws {
+-        let items = (1...3).map { BoardFixtures.rectangle($0) }
+-        var history = try BoardHistory(board: Board(items: items))
+-        try history.perform(.rename("A change"), expectedRevision: 0)
+-        try history.undo(expectedRevision: 1)
+-        let before = history.board
+-        for edit in [BoardEdit.move(ids: [], offset: .init(x: 20)), .deleteMany([]),
+-                     .duplicateMany(ids: [], newIDs: [], offset: .init(x: 20)),
+-                     .bringToFrontMany([]), .sendToBackMany([]),
+-                     .move(ids: [items[1].id, items[0].id], offset: .init()),
+-                     .bringToFrontMany([items[2].id, items[1].id]),
+-                     .sendToBackMany([items[1].id, items[0].id]),
+-                     .bringToFrontMany(items.reversed().map(\.id)), .sendToBackMany(items.map(\.id))] {
+-            try history.perform(edit, expectedRevision: 2)
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertTrue(history.canRedo)
+-            XCTAssertFalse(history.canUndo)
+-        }
+-    }
+-
+-    func testInvalidOffsetsRejectEvenEmptySelections() throws {
+-        var history = try BoardHistory()
+-        let before = history.board
+-        for offset in [BoardPoint(x: .nan), BoardPoint(y: -.infinity)] {
+-            XCTAssertThrowsError(try history.perform(.move(ids: [], offset: offset), expectedRevision: 0))
+-            XCTAssertThrowsError(try history.perform(.duplicateMany(ids: [], newIDs: [], offset: offset), expectedRevision: 0))
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertFalse(history.canUndo)
+-        }
+-    }
+-
+-    func testStaleBatchCommandsDoNotMutateBoardOrStacks() throws {
+-        let item = BoardFixtures.rectangle()
+-        var history = try BoardHistory(board: Board(items: [item]))
+-        try history.perform(.rename("Changed"), expectedRevision: 0)
+-        let before = history.board
+-        for edit in [BoardEdit.move(ids: [item.id], offset: .init(x: 20)), .deleteMany([item.id]),
+-                     .duplicateMany(ids: [item.id], newIDs: [BoardFixtures.id(2)], offset: .init()),
+-                     .bringToFrontMany([]), .sendToBackMany([]), .move(ids: [], offset: .init(x: .nan))] {
+-            XCTAssertThrowsError(try history.perform(edit, expectedRevision: 0)) { XCTAssertEqual($0 as? BoardError, .staleRevision) }
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertTrue(history.canUndo)
+-            XCTAssertFalse(history.canRedo)
+-        }
+-    }
+-
+-    func testRevisionOverflowIsAtomicWhileNoOpsStillSucceed() throws {
+-        let item = BoardFixtures.rectangle()
+-        var history = try BoardHistory(board: Board(revision: Int.max, items: [item]))
+-        let before = history.board
+-        for edit in [BoardEdit.move(ids: [item.id], offset: .init(x: 1)), .deleteMany([item.id]),
+-                     .duplicateMany(ids: [item.id], newIDs: [BoardFixtures.id(2)], offset: .init())] {
+-            XCTAssertThrowsError(try history.perform(edit, expectedRevision: Int.max)) { XCTAssertEqual($0 as? BoardError, .revisionOverflow) }
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertFalse(history.canUndo)
+-            XCTAssertFalse(history.canRedo)
+-        }
+-        for edit in [BoardEdit.move(ids: [item.id], offset: .init()), .bringToFrontMany([item.id]),
+-                     .sendToBackMany([item.id]), .deleteMany([])] {
+-            try history.perform(edit, expectedRevision: Int.max)
+-            XCTAssertEqual(history.board, before)
+-        }
+-    }
+-}
+diff --git a/Tests/BoardCoreTests/BoardCodecTests.swift b/Tests/BoardCoreTests/BoardCodecTests.swift
+deleted file mode 100644
+index 3fb6aa389c9d36d1723a1490a11bd4f3492223c0..0000000000000000000000000000000000000000
+--- a/Tests/BoardCoreTests/BoardCodecTests.swift
++++ /dev/null
+@@ -1,216 +0,0 @@
+-import Foundation
+-import XCTest
+-import BoardCore
+-
+-final class BoardCodecTests: XCTestCase {
+-    func testDefaultBoardRoundTripsWithoutInventedObjects() throws {
+-        let board = Board(id: BoardFixtures.id(99))
+-        XCTAssertEqual(try BoardCodec.decode(BoardCodec.encode(board)), board)
+-        XCTAssertEqual(board.title, "Untitled Board")
+-        XCTAssertTrue(board.items.isEmpty)
+-        XCTAssertEqual(board.revision, 0)
+-    }
+-
+-    func testEveryKindAndInkRoundTrips() throws {
+-        var items = [BoardFixtures.stroke(), BoardFixtures.rectangle(2), BoardFixtures.text(3, content: "Hello\n世界")]
+-        items.append(try BoardGeometry.shape(id: BoardFixtures.id(4), kind: .ellipse, from: .init(), to: .init(x: 40, y: 60)))
+-        items.append(try BoardGeometry.shape(id: BoardFixtures.id(5), kind: .arrow, from: .init(x: 40, y: 60), to: .init()))
+-        for index in items.indices { items[index].style.ink = BoardInk.allCases[index] }
+-        items[1].style.fill = true
+-        let board = Board(id: BoardFixtures.id(99), items: items)
+-        XCTAssertEqual(try BoardCodec.decode(BoardCodec.encode(board)), board)
+-    }
+-
+-    func testVersionAndRevisionAreStrictAndMaximumRevisionSurvives() throws {
+-        for board in [Board(version: 0), Board(version: 2), Board(revision: -1)] {
+-            XCTAssertThrowsError(try BoardCodec.encode(board))
+-        }
+-        let board = Board(revision: Int.max)
+-        XCTAssertEqual(try BoardCodec.decode(BoardCodec.encode(board)), board)
+-    }
+-
+-    func testTitleCharacterAndByteBounds() throws {
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(title: String(repeating: "é", count: 80))))
+-        for title in ["", " \n\t", String(repeating: "a", count: 81), "a" + String(repeating: "\u{301}", count: 3000)] {
+-            XCTAssertThrowsError(try BoardCodec.encode(Board(title: title)))
+-        }
+-    }
+-
+-    func testTextCharacterByteAndXMLScalarBounds() throws {
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: [BoardFixtures.text(content: String(repeating: "é", count: 1000))])))
+-        for text in [String(repeating: "a", count: 1001), "a" + String(repeating: "\u{301}", count: 33_000), "unsafe\u{0}", "unsafe\u{B}"] {
+-            XCTAssertThrowsError(try BoardCodec.encode(Board(items: [BoardFixtures.text(content: text)])))
+-        }
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: [BoardFixtures.text(content: "\t\r\n<>&\"'😀")])))
+-    }
+-
+-    func testFrameCoordinateAndDimensionBounds() throws {
+-        let valid = BoardItem(frame: .init(x: -100_000, y: -100_000, width: 200_000, height: 200_000))
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: [valid])))
+-        let frames = [BoardRect(width: 0), BoardRect(height: -1), BoardRect(width: 200_001),
+-                      BoardRect(x: 100_000), BoardRect(y: -100_001), BoardRect(x: .nan), BoardRect(height: .infinity)]
+-        for frame in frames { XCTAssertThrowsError(try BoardCodec.encode(Board(items: [BoardItem(frame: frame)]))) }
+-    }
+-
+-    func testStyleNumbersAreFiniteAndBounded() throws {
+-        let styles = [BoardStyle(strokeWidth: 0), BoardStyle(strokeWidth: 13), BoardStyle(strokeWidth: .nan),
+-                      BoardStyle(fontSize: 11), BoardStyle(fontSize: 97), BoardStyle(fontSize: .infinity)]
+-        for style in styles { XCTAssertThrowsError(try BoardCodec.encode(Board(items: [BoardItem(style: style)]))) }
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: [BoardItem(style: .init(strokeWidth: 1, fontSize: 12)), BoardItem(style: .init(strokeWidth: 12, fontSize: 96))])))
+-    }
+-
+-    func testKindPayloadsCannotBeMixed() throws {
+-        var invalid = [BoardFixtures.rectangle(), BoardFixtures.rectangle(2), BoardFixtures.text(3), BoardFixtures.stroke(4)]
+-        invalid[0].points = [.init(), .init(x: 1, y: 1)]
+-        invalid[1].text = "Hidden text"
+-        invalid[2].points = [.init()]
+-        invalid[3].text = "Hidden text"
+-        invalid.append(BoardItem(kind: .arrow, points: [.init()]))
+-        invalid.append(BoardItem(kind: .stroke, points: [.init()]))
+-        for item in invalid { XCTAssertThrowsError(try BoardCodec.encode(Board(items: [item]))) }
+-    }
+-
+-    func testPointNormalizationAndPerStrokeLimit() throws {
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: [BoardFixtures.stroke(count: 10_000)])))
+-        XCTAssertThrowsError(try BoardCodec.encode(Board(items: [BoardFixtures.stroke(count: 10_001)])))
+-        for point in [BoardPoint(x: -0.01), BoardPoint(y: 1.01), BoardPoint(x: .nan), BoardPoint(y: .infinity)] {
+-            var stroke = BoardFixtures.stroke()
+-            stroke.points[0] = point
+-            XCTAssertThrowsError(try BoardCodec.encode(Board(items: [stroke])))
+-        }
+-    }
+-
+-    func testBoardItemAndTotalPointLimits() throws {
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: (1...500).map { BoardFixtures.rectangle($0) })))
+-        XCTAssertThrowsError(try BoardCodec.encode(Board(items: (1...501).map { BoardFixtures.rectangle($0) })))
+-        let strokes = (1...5).map { BoardFixtures.stroke($0, count: 10_000) }
+-        XCTAssertNoThrow(try BoardCodec.encode(Board(items: strokes)))
+-        XCTAssertThrowsError(try BoardCodec.encode(Board(items: strokes + [BoardFixtures.stroke(6)])))
+-    }
+-
+-    func testDuplicateObjectIDsRejectTheWholeDocument() throws {
+-        XCTAssertThrowsError(try BoardCodec.encode(Board(items: [BoardFixtures.rectangle(), BoardFixtures.text()])))
+-        var object = try BoardFixtures.object(Board(items: [BoardFixtures.rectangle()]))
+-        let items = object["items"] as! [Any]
+-        object["items"] = items + items
+-        XCTAssertThrowsError(try BoardCodec.decode(BoardFixtures.data(object)))
+-    }
+-
+-    func testUnknownFieldsAtEveryRecordDepthAreRejected() throws {
+-        let original = try BoardFixtures.object(Board(items: [BoardFixtures.stroke()]))
+-        var root = original
+-        root["remoteURL"] = "https://example.invalid"
+-        XCTAssertThrowsError(try BoardCodec.decode(BoardFixtures.data(root)))
+-        for location in ["item", "frame", "style", "point"] {
+-            var object = original
+-            var items = object["items"] as! [[String: Any]]
+-            if location == "item" { items[0]["unknown"] = true }
+-            else if location == "point" {
+-                var points = items[0]["points"] as! [[String: Any]]
+-                points[0]["unknown"] = true
+-                items[0]["points"] = points
+-            } else {
+-                var nested = items[0][location] as! [String: Any]
+-                nested["unknown"] = true
+-                items[0][location] = nested
+-            }
+-            object["items"] = items
+-            XCTAssertThrowsError(try BoardCodec.decode(BoardFixtures.data(object)), location)
+-        }
+-    }
+-
+-    func testDuplicateRootFieldsCannotHideData() throws {
+-        let encoded = String(decoding: try BoardCodec.encode(Board(items: [BoardFixtures.rectangle()])), as: UTF8.self)
+-        let ambiguous = String(encoded.dropLast()) + ",\"items\":[]}"
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(ambiguous.utf8)))
+-    }
+-
+-    func testEscapedEquivalentAndNestedDuplicateKeysReject() throws {
+-        let encoded = String(decoding: try BoardCodec.encode(Board(items: [BoardFixtures.rectangle()])), as: UTF8.self)
+-        let escaped = encoded.replacingOccurrences(of: "\"title\":", with: "\"ti\\u0074le\":\"Hidden\",\"title\":")
+-        let nested = encoded.replacingOccurrences(of: "\"width\":", with: "\"width\":99,\"width\":")
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(escaped.utf8)))
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(nested.utf8)))
+-    }
+-
+-    func testRepeatedKeysInSeparateObjectsAndQuotedTextAreValid() throws {
+-        let board = Board(items: [BoardFixtures.text(content: "{\"title\":\"one\",\"title\":\"two\"} \\\""), BoardFixtures.rectangle(2)])
+-        XCTAssertEqual(try BoardCodec.decode(BoardCodec.encode(board)), board)
+-    }
+-
+-    func testUTF8BOMIsOptional() throws {
+-        let board = Board()
+-        let encoded = try BoardCodec.encode(board)
+-        XCTAssertEqual(try BoardCodec.decode(Data([0xEF, 0xBB, 0xBF]) + encoded), board)
+-    }
+-
+-    func testInvalidUTF8RawNULAndUTF16Or32AreRejected() throws {
+-        XCTAssertThrowsError(try BoardCodec.decode(Data([0xFF, 0xFE, 0x7B])))
+-        let text = String(decoding: try BoardCodec.encode(Board()), as: UTF8.self)
+-        for encoding in [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian] {
+-            let encoded = try XCTUnwrap(text.data(using: encoding))
+-            XCTAssertThrowsError(try BoardCodec.decode(encoded))
+-        }
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(text.utf8) + Data([0])))
+-    }
+-
+-    func testInputByteLimitAcceptsExactCapAndRejectsOneMoreByte() throws {
+-        let board = Board()
+-        var data = try BoardCodec.encode(board)
+-        data.append(Data(repeating: 0x20, count: 4 * 1024 * 1024 - data.count))
+-        XCTAssertEqual(try BoardCodec.decode(data), board)
+-        data.append(0x20)
+-        XCTAssertThrowsError(try BoardCodec.decode(data))
+-    }
+-
+-    func testEncodeRejectsCumulativeOversizeDespiteValidIndividualTexts() throws {
+-        let content = String(repeating: "👩‍👩‍👧‍👦", count: 400)
+-        let board = Board(items: (1...500).map { BoardFixtures.text($0, content: content) })
+-        XCTAssertThrowsError(try BoardCodec.encode(board))
+-    }
+-
+-    func testNestingIsBoundedBeforeFoundationParsing() throws {
+-        let deep = String(repeating: "[", count: 17) + "0" + String(repeating: "]", count: 17)
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(deep.utf8)))
+-        let quoted = Board(items: [BoardFixtures.text(content: String(repeating: "[", count: 100))])
+-        XCTAssertEqual(try BoardCodec.decode(BoardCodec.encode(quoted)), quoted)
+-    }
+-
+-    func testMalformedIncompleteAndTrailingJSONReject() throws {
+-        for text in ["", "{", "[]", "{]", "{}{}", "{\"title\":\"unfinished", "{\"items\":[,]}"] {
+-            XCTAssertThrowsError(try BoardCodec.decode(Data(text.utf8)), text)
+-        }
+-    }
+-
+-    func testMissingNullBooleanAndUnknownEnumValuesReject() throws {
+-        let original = try BoardFixtures.object(Board(items: [BoardFixtures.rectangle()]))
+-        for field in ["version", "id", "title", "revision", "items"] {
+-            var object = original
+-            object.removeValue(forKey: field)
+-            XCTAssertThrowsError(try BoardCodec.decode(BoardFixtures.data(object)))
+-        }
+-        for value: Any in [NSNull(), true, "1"] {
+-            var object = original
+-            object["revision"] = value
+-            XCTAssertThrowsError(try BoardCodec.decode(BoardFixtures.data(object)))
+-        }
+-        var object = original
+-        var items = object["items"] as! [[String: Any]]
+-        items[0]["kind"] = "script"
+-        object["items"] = items
+-        XCTAssertThrowsError(try BoardCodec.decode(BoardFixtures.data(object)))
+-    }
+-
+-    func testNonfiniteJSONNumberAndInvalidDecodedStateReject() throws {
+-        let encoded = String(decoding: try BoardCodec.encode(Board(items: [BoardFixtures.rectangle()])), as: UTF8.self)
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(encoded.replacingOccurrences(of: "\"width\":100", with: "\"width\":1e999").utf8)))
+-        XCTAssertThrowsError(try BoardCodec.decode(Data(encoded.replacingOccurrences(of: "\"width\":100", with: "\"width\":0").utf8)))
+-    }
+-
+-    func testFailedDecodeLeavesSuppliedBytesUnchanged() throws {
+-        let source = Data("{\"title\":\"Original recovery bytes\",\"items\":[]}".utf8)
+-        let copy = source
+-        XCTAssertThrowsError(try BoardCodec.decode(source))
+-        XCTAssertEqual(source, copy)
+-    }
+-}
+diff --git a/Tests/BoardCoreTests/BoardFixtures.swift b/Tests/BoardCoreTests/BoardFixtures.swift
+deleted file mode 100644
+index 3878df4e9411f210f88d2d5cfe29578895f2f198..0000000000000000000000000000000000000000
+--- a/Tests/BoardCoreTests/BoardFixtures.swift
++++ /dev/null
+@@ -1,45 +0,0 @@
+-import Foundation
+-import BoardCore
+-
+-enum BoardFixtures {
+-    static func id(_ value: Int) -> UUID {
+-        UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", value))!
+-    }
+-
+-    static func rectangle(_ value: Int = 1) -> BoardItem {
+-        BoardItem(id: id(value), frame: BoardRect(x: 10, y: 20, width: 100, height: 80))
+-    }
+-
+-    static func stroke(_ value: Int = 1, count: Int = 2) -> BoardItem {
+-        BoardItem(id: id(value), kind: .stroke, frame: BoardRect(width: 100, height: 100),
+-                  points: (0..<count).map { BoardPoint(x: Double($0 % 100) / 99, y: Double($0 % 2)) })
+-    }
+-
+-    static func text(_ value: Int = 1, content: String = "A note") -> BoardItem {
+-        BoardItem(id: id(value), kind: .text, frame: BoardRect(width: 200, height: 100), text: content)
+-    }
+-
+-    static func object(_ board: Board) throws -> [String: Any] {
+-        try JSONSerialization.jsonObject(with: BoardCodec.encode(board)) as! [String: Any]
+-    }
+-
+-    static func data(_ object: [String: Any]) throws -> Data {
+-        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+-    }
+-
+-    // Valid combining sequences exercise encoded byte size independently from
+-    // grapheme limits. The final board is exactly the native byte cap.
+-    static func exactSizeBoard(revision: Int) throws -> Board {
+-        let content = "a" + String(repeating: "\u{301}", count: 3800)
+-        var board = Board(id: id(999), revision: revision, items: (1...500).map { text($0, content: content) })
+-        var remaining = 4 * 1024 * 1024 - (try BoardCodec.encode(board)).count
+-        for index in board.items.indices where remaining > 0 {
+-            let addition = min(50_000, remaining)
+-            board.items[index].text += String(repeating: "\u{301}", count: addition / 2)
+-            if addition % 2 == 1 { board.items[index].text += "b" }
+-            remaining -= addition
+-        }
+-        precondition(remaining == 0)
+-        return board
+-    }
+-}
+diff --git a/Tests/BoardCoreTests/BoardGeometrySVGTests.swift b/Tests/BoardCoreTests/BoardGeometrySVGTests.swift
+deleted file mode 100644
+index f16dfcea2e3b64dd1d20f924e144be44ef7eec71..0000000000000000000000000000000000000000
+--- a/Tests/BoardCoreTests/BoardGeometrySVGTests.swift
++++ /dev/null
+@@ -1,136 +0,0 @@
+-import Foundation
+-import XCTest
+-import BoardCore
+-
+-final class BoardGeometrySVGTests: XCTestCase {
+-    func testReverseDragNormalizesShapeFrame() throws {
+-        let item = try BoardGeometry.shape(kind: .rectangle, from: .init(x: 200, y: 150), to: .init(x: 20, y: 30))
+-        XCTAssertEqual(item.frame, BoardRect(x: 20, y: 30, width: 180, height: 120))
+-        XCTAssertTrue(item.points.isEmpty)
+-    }
+-
+-    func testReverseArrowRetainsEndpointDirection() throws {
+-        let item = try BoardGeometry.shape(kind: .arrow, from: .init(x: 100, y: 80), to: .init(x: 10, y: 20))
+-        XCTAssertEqual(item.frame, BoardRect(x: 10, y: 20, width: 90, height: 60))
+-        XCTAssertEqual(item.points, [.init(x: 1, y: 1), .init()])
+-        let svg = String(decoding: try BoardSVG.encode(Board(items: [item])), as: UTF8.self)
+-        XCTAssertTrue(svg.contains("100.0,80.0 10.0,20.0"))
+-    }
+-
+-    func testShapeMinimumSizesAndTextFrame() throws {
+-        for kind in [BoardKind.rectangle, .ellipse, .arrow] {
+-            let item = try BoardGeometry.shape(kind: kind, from: .init(), to: .init())
+-            XCTAssertEqual(item.frame, BoardRect())
+-        }
+-        let text = try BoardGeometry.shape(kind: .text, from: .init(x: -10, y: -20), to: .init(x: -10, y: -20), text: "A")
+-        XCTAssertEqual(text.frame, BoardRect(x: -10, y: -20, width: 160, height: 80))
+-    }
+-
+-    func testStrokeNormalizesWorldPointsAndSupportsHorizontalOrDotStrokes() throws {
+-        let item = try BoardGeometry.stroke(worldPoints: [.init(x: -10, y: 50), .init(x: 10, y: 50), .init(x: 30, y: 50)])
+-        XCTAssertEqual(item.frame, BoardRect(x: -10, y: 50, width: 40, height: 1))
+-        XCTAssertEqual(item.points, [.init(), .init(x: 0.5), .init(x: 1)])
+-        let dot = try BoardGeometry.stroke(worldPoints: [.init(x: 3, y: 4), .init(x: 3, y: 4)])
+-        XCTAssertTrue(try BoardGeometry.hitTest(dot, at: .init(x: 3, y: 4), tolerance: 0))
+-    }
+-
+-    func testGeometryRejectsInvalidInputsInsteadOfClamping() throws {
+-        XCTAssertThrowsError(try BoardGeometry.shape(kind: .stroke, from: .init(), to: .init()))
+-        XCTAssertThrowsError(try BoardGeometry.shape(kind: .rectangle, from: .init(x: .nan), to: .init()))
+-        XCTAssertThrowsError(try BoardGeometry.shape(kind: .text, from: .init(x: 100_000), to: .init(x: 100_000)))
+-        XCTAssertThrowsError(try BoardGeometry.stroke(worldPoints: [.init()]))
+-        XCTAssertThrowsError(try BoardGeometry.stroke(worldPoints: [.init(), .init(y: 100_001)]))
+-    }
+-
+-    func testLineHitTestingUsesSegmentProximityInsteadOfBoundingBox() throws {
+-        let arrow = try BoardGeometry.shape(kind: .arrow, from: .init(), to: .init(x: 100, y: 100))
+-        XCTAssertTrue(try BoardGeometry.hitTest(arrow, at: .init(x: 50, y: 50), tolerance: 0))
+-        XCTAssertFalse(try BoardGeometry.hitTest(arrow, at: .init(x: 10, y: 90), tolerance: 2))
+-        XCTAssertFalse(try BoardGeometry.hitTest(arrow, at: .init(x: -10, y: -10), tolerance: 0))
+-        XCTAssertTrue(try BoardGeometry.hitTest(arrow, at: .init(x: -1, y: -1), tolerance: 1))
+-    }
+-
+-    func testArrowHeadWingsAreSelectableAndShareRenderingGeometry() throws {
+-        let arrow = try BoardGeometry.shape(kind: .arrow, from: .init(), to: .init(x: 100, y: 0))
+-        let wings = try BoardGeometry.arrowWings(from: .init(), to: .init(x: 100, y: 0), width: 3)
+-        XCTAssertEqual(wings, [.init(x: 84, y: 8), .init(x: 84, y: -8)])
+-        XCTAssertTrue(try BoardGeometry.hitTest(arrow, at: wings[0], tolerance: 0))
+-        XCTAssertThrowsError(try BoardGeometry.arrowWings(from: .init(x: .nan), to: .init(), width: 3))
+-        XCTAssertThrowsError(try BoardGeometry.arrowWings(from: .init(), to: .init(x: 100), width: .infinity))
+-    }
+-
+-    func testRectangleTextAndEllipseHitTesting() throws {
+-        let rect = BoardFixtures.rectangle()
+-        XCTAssertTrue(try BoardGeometry.hitTest(rect, at: .init(x: 50, y: 50), tolerance: 0))
+-        XCTAssertTrue(try BoardGeometry.hitTest(rect, at: .init(x: 9, y: 20), tolerance: 1))
+-        XCTAssertFalse(try BoardGeometry.hitTest(rect, at: .init(x: 8, y: 20), tolerance: 1))
+-        var ellipse = rect
+-        ellipse.kind = .ellipse
+-        XCTAssertTrue(try BoardGeometry.hitTest(ellipse, at: ellipse.frame.center, tolerance: 0))
+-        XCTAssertFalse(try BoardGeometry.hitTest(ellipse, at: .init(x: 10, y: 20), tolerance: 0))
+-        XCTAssertTrue(try BoardGeometry.hitTest(BoardFixtures.text(), at: .init(x: 100, y: 50), tolerance: 0))
+-    }
+-
+-    func testHitTestingRejectsNonfiniteOrNegativeToleranceAndPoints() throws {
+-        let item = BoardFixtures.rectangle()
+-        for tolerance in [-1.0, .nan, .infinity] {
+-            XCTAssertThrowsError(try BoardGeometry.hitTest(item, at: .init(), tolerance: tolerance))
+-        }
+-        XCTAssertThrowsError(try BoardGeometry.hitTest(item, at: .init(x: .infinity), tolerance: 0))
+-        XCTAssertTrue(try BoardGeometry.hitTest(item, at: .init(), tolerance: .greatestFiniteMagnitude))
+-    }
+-
+-    func testBoundsUnionIsOptionalAndRejectsInvalidObjects() throws {
+-        XCTAssertNil(try BoardGeometry.bounds(of: []))
+-        let a = BoardItem(frame: .init(x: -30, y: 10, width: 20, height: 30))
+-        let b = BoardItem(frame: .init(x: 50, y: -20, width: 40, height: 60))
+-        XCTAssertEqual(try BoardGeometry.bounds(of: [a, b]), .init(x: -30, y: -20, width: 120, height: 60))
+-        XCTAssertThrowsError(try BoardGeometry.bounds(of: [BoardItem(frame: .init(width: -1))]))
+-    }
+-
+-    func testStandaloneSVGContainsEveryKindAndStablePalette() throws {
+-        var items = [BoardFixtures.rectangle(), BoardFixtures.text(2), BoardFixtures.stroke(3)]
+-        items.append(try BoardGeometry.shape(id: BoardFixtures.id(4), kind: .ellipse, from: .init(), to: .init(x: 20, y: 30)))
+-        items.append(try BoardGeometry.shape(id: BoardFixtures.id(5), kind: .arrow, from: .init(), to: .init(x: 20, y: 30)))
+-        for index in items.indices { items[index].style.ink = BoardInk.allCases[index] }
+-        items[0].style.fill = true
+-        let svg = String(decoding: try BoardSVG.encode(Board(items: items)), as: UTF8.self)
+-        for fragment in ["xmlns=\"http://www.w3.org/2000/svg\"", "<rect", "<ellipse", "<text", "<polyline", "fill-opacity=\"0.15\""] {
+-            XCTAssertTrue(svg.contains(fragment), fragment)
+-        }
+-        for ink in BoardInk.allCases { XCTAssertTrue(svg.contains(ink.svgColor)) }
+-        XCTAssertFalse(svg.contains("<script"))
+-        XCTAssertFalse(svg.contains("href="))
+-    }
+-
+-    func testSVGTitleAndTextCannotInjectMarkupOrExternalReferences() throws {
+-        let board = Board(title: "<script>&\"'", items: [BoardFixtures.text(content: "</text><script src=\"https://bad.invalid\">& ' 😀")])
+-        let svg = String(decoding: try BoardSVG.encode(board), as: UTF8.self)
+-        XCTAssertTrue(svg.contains("&lt;script&gt;&amp;&quot;&apos;"))
+-        XCTAssertTrue(svg.contains("&lt;/text&gt;&lt;script src=&quot;https://bad.invalid&quot;&gt;&amp; &apos; 😀"))
+-        XCTAssertFalse(svg.contains("<script"))
+-        XCTAssertTrue(svg.contains("clip-path=\"url(#text-"))
+-    }
+-
+-    func testSVGNewlinesAreExplicitClippedLinesAndEmptyBoardHasViewBox() throws {
+-        let svg = String(decoding: try BoardSVG.encode(Board(items: [BoardFixtures.text(content: "One\r\nTwo\rThree")])), as: UTF8.self)
+-        XCTAssertEqual(svg.components(separatedBy: "<tspan").count - 1, 3)
+-        XCTAssertTrue(svg.contains("dy=\"30.0\""))
+-        XCTAssertTrue(svg.contains("<clipPath"))
+-        let empty = String(decoding: try BoardSVG.encode(Board()), as: UTF8.self)
+-        XCTAssertTrue(empty.contains("viewBox=\"0 0 1024.0 768.0\""))
+-    }
+-
+-    func testSVGViewBoxIncludesArrowAndStrokePadding() throws {
+-        let arrow = try BoardGeometry.shape(kind: .arrow, from: .init(x: -100, y: -50), to: .init(x: 100, y: 50), style: .init(strokeWidth: 12))
+-        let svg = String(decoding: try BoardSVG.encode(Board(items: [arrow])), as: UTF8.self)
+-        XCTAssertTrue(svg.contains("viewBox=\"-140.0 -90.0 280.0 180.0\""))
+-        XCTAssertFalse(svg.contains("nan"))
+-        XCTAssertFalse(svg.contains("inf"))
+-    }
+-
+-    func testSVGRejectsInvalidStateWithoutProducingPartialExport() throws {
+-        XCTAssertThrowsError(try BoardSVG.encode(Board(items: [BoardItem(style: .init(strokeWidth: .nan))])))
+-        XCTAssertThrowsError(try BoardSVG.encode(Board(items: [BoardFixtures.rectangle(), BoardFixtures.rectangle()])))
+-    }
+-}
+diff --git a/Tests/BoardCoreTests/BoardHistoryTests.swift b/Tests/BoardCoreTests/BoardHistoryTests.swift
+deleted file mode 100644
+index 6e11ccd7a6c7731db6ef337e3f5c30ed12ab9f7f..0000000000000000000000000000000000000000
+--- a/Tests/BoardCoreTests/BoardHistoryTests.swift
++++ /dev/null
+@@ -1,184 +0,0 @@
+-import Foundation
+-import XCTest
+-import BoardCore
+-
+-final class BoardHistoryTests: XCTestCase {
+-    func testAddReplaceDeleteAndUndoRedoPreserveContentWithNewRevisions() throws {
+-        let item = BoardFixtures.rectangle()
+-        var history = try BoardHistory(board: Board(id: BoardFixtures.id(99)))
+-        try history.perform(.add(item), expectedRevision: 0)
+-        var moved = item
+-        moved.frame.x = 120
+-        try history.perform(.replace(moved), expectedRevision: 1)
+-        try history.perform(.delete(item.id), expectedRevision: 2)
+-        XCTAssertEqual(history.board.revision, 3)
+-        XCTAssertTrue(history.board.items.isEmpty)
+-        try history.undo(expectedRevision: 3)
+-        XCTAssertEqual(history.board.items, [moved])
+-        XCTAssertEqual(history.board.revision, 4)
+-        try history.redo(expectedRevision: 4)
+-        XCTAssertTrue(history.board.items.isEmpty)
+-        XCTAssertEqual(history.board.revision, 5)
+-    }
+-
+-    func testDuplicatePreservesPayloadAndOffsetsOnlyFrame() throws {
+-        let original = BoardFixtures.stroke()
+-        var history = try BoardHistory(board: Board(items: [original]))
+-        try history.perform(.duplicate(id: original.id, newID: BoardFixtures.id(2), offset: .init(x: -20, y: 30)), expectedRevision: 0)
+-        let duplicate = history.board.items[1]
+-        XCTAssertEqual(duplicate.id, BoardFixtures.id(2))
+-        XCTAssertEqual(duplicate.frame.x, original.frame.x - 20)
+-        XCTAssertEqual(duplicate.frame.y, original.frame.y + 30)
+-        XCTAssertEqual(duplicate.points, original.points)
+-        XCTAssertEqual(duplicate.style, original.style)
+-        XCTAssertEqual(history.board.items[0], original)
+-    }
+-
+-    func testFrontAndBackRespectObjectOrder() throws {
+-        let items = (1...3).map { BoardFixtures.rectangle($0) }
+-        var history = try BoardHistory(board: Board(items: items))
+-        try history.perform(.bringToFront(items[0].id), expectedRevision: 0)
+-        XCTAssertEqual(history.board.items.map(\.id), [items[1].id, items[2].id, items[0].id])
+-        try history.perform(.sendToBack(items[2].id), expectedRevision: 1)
+-        XCTAssertEqual(history.board.items.map(\.id), [items[2].id, items[1].id, items[0].id])
+-    }
+-
+-    func testStalePerformUndoAndRedoAreAtomic() throws {
+-        var history = try BoardHistory()
+-        try history.perform(.rename("First"), expectedRevision: 0)
+-        let before = history.board
+-        XCTAssertThrowsError(try history.perform(.rename("Stale"), expectedRevision: 0)) { XCTAssertEqual($0 as? BoardError, .staleRevision) }
+-        XCTAssertThrowsError(try history.undo(expectedRevision: 0))
+-        XCTAssertThrowsError(try history.redo(expectedRevision: 0))
+-        XCTAssertEqual(history.board, before)
+-        XCTAssertTrue(history.canUndo)
+-        XCTAssertFalse(history.canRedo)
+-    }
+-
+-    func testInvalidEditDoesNotMutateBoardOrDiscardRedo() throws {
+-        var history = try BoardHistory(board: Board(items: [BoardFixtures.rectangle()]))
+-        try history.perform(.rename("First"), expectedRevision: 0)
+-        try history.undo(expectedRevision: 1)
+-        let before = history.board
+-        var invalid = before.items[0]
+-        invalid.frame.width = -1
+-        XCTAssertThrowsError(try history.perform(.replace(invalid), expectedRevision: 2))
+-        XCTAssertEqual(history.board, before)
+-        XCTAssertTrue(history.canRedo)
+-        try history.redo(expectedRevision: 2)
+-        XCTAssertEqual(history.board.title, "First")
+-    }
+-
+-    func testNoOpEditsPreserveRevisionAndHistory() throws {
+-        let item = BoardFixtures.rectangle()
+-        var history = try BoardHistory(board: Board(items: [item]))
+-        try history.perform(.rename("First"), expectedRevision: 0)
+-        try history.undo(expectedRevision: 1)
+-        let before = history.board
+-        for edit in [BoardEdit.rename(before.title), .replace(item), .bringToFront(item.id), .sendToBack(item.id)] {
+-            try history.perform(edit, expectedRevision: 2)
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertTrue(history.canRedo)
+-            XCTAssertFalse(history.canUndo)
+-        }
+-    }
+-
+-    func testNewEditAfterUndoDiscardsOnlyRedoBranch() throws {
+-        var history = try BoardHistory()
+-        try history.perform(.rename("A"), expectedRevision: 0)
+-        try history.perform(.rename("B"), expectedRevision: 1)
+-        try history.undo(expectedRevision: 2)
+-        try history.perform(.rename("C"), expectedRevision: 3)
+-        XCTAssertFalse(history.canRedo)
+-        try history.undo(expectedRevision: 4)
+-        XCTAssertEqual(history.board.title, "A")
+-    }
+-
+-    func testHistoryRetainsTwentyStatesAcrossBothStacks() throws {
+-        var history = try BoardHistory()
+-        for value in 1...25 { try history.perform(.rename("Board \(value)"), expectedRevision: history.board.revision) }
+-        for _ in 1...20 { try history.undo(expectedRevision: history.board.revision) }
+-        XCTAssertEqual(history.board.title, "Board 5")
+-        XCTAssertFalse(history.canUndo)
+-        XCTAssertTrue(history.canRedo)
+-        XCTAssertThrowsError(try history.undo(expectedRevision: history.board.revision))
+-        for _ in 1...20 { try history.redo(expectedRevision: history.board.revision) }
+-        XCTAssertEqual(history.board.title, "Board 25")
+-        XCTAssertEqual(history.board.revision, 65)
+-        XCTAssertFalse(history.canRedo)
+-    }
+-
+-    func testMissingIDsAndDuplicateIDsFailTransactionally() throws {
+-        let item = BoardFixtures.rectangle()
+-        var history = try BoardHistory(board: Board(items: [item]))
+-        let before = history.board
+-        let missing = BoardFixtures.id(2)
+-        for edit in [BoardEdit.delete(missing), .replace(BoardFixtures.rectangle(2)), .bringToFront(missing),
+-                     .sendToBack(missing), .add(item), .duplicate(id: item.id, newID: item.id, offset: .init())] {
+-            XCTAssertThrowsError(try history.perform(edit, expectedRevision: 0))
+-            XCTAssertEqual(history.board, before)
+-            XCTAssertFalse(history.canUndo)
+-        }
+-    }
+-
+-    func testInvalidDuplicateOffsetCannotMoveObjectsOutOfBounds() throws {
+-        var history = try BoardHistory(board: Board(items: [BoardFixtures.rectangle()]))
+-        let before = history.board
+-        for offset in [BoardPoint(x: .nan), BoardPoint(x: 100_000), BoardPoint(y: -.infinity)] {
+-            XCTAssertThrowsError(try history.perform(.duplicate(id: before.items[0].id, newID: BoardFixtures.id(2), offset: offset), expectedRevision: 0))
+-            XCTAssertEqual(history.board, before)
+-        }
+-    }
+-
+-    func testRevisionOverflowPreservesBoardAndStacksWhileNoOpSucceeds() throws {
+-        var history = try BoardHistory(board: Board(revision: Int.max - 1))
+-        try history.perform(.rename("Last"), expectedRevision: Int.max - 1)
+-        let before = history.board
+-        XCTAssertThrowsError(try history.perform(.rename("Overflow"), expectedRevision: Int.max)) { XCTAssertEqual($0 as? BoardError, .revisionOverflow) }
+-        XCTAssertThrowsError(try history.undo(expectedRevision: Int.max))
+-        XCTAssertEqual(history.board, before)
+-        XCTAssertTrue(history.canUndo)
+-        try history.perform(.rename("Last"), expectedRevision: Int.max)
+-        XCTAssertEqual(history.board, before)
+-    }
+-
+-    func testEmptyHistoryAndInvalidInitializationThrow() throws {
+-        var history = try BoardHistory()
+-        XCTAssertThrowsError(try history.undo(expectedRevision: 0)) { XCTAssertEqual($0 as? BoardError, .historyUnavailable) }
+-        XCTAssertThrowsError(try history.redo(expectedRevision: 0))
+-        XCTAssertThrowsError(try BoardHistory(board: Board(revision: -1)))
+-        let content = String(repeating: "👩‍👩‍👧‍👦", count: 400)
+-        XCTAssertThrowsError(try BoardHistory(board: Board(items: (1...500).map { BoardFixtures.text($0, content: content) })))
+-    }
+-
+-    func testFinalRevisionGrowthCannotPushAnEditBeyondEncodedCap() throws {
+-        let board = try BoardFixtures.exactSizeBoard(revision: 9)
+-        XCTAssertEqual(try BoardCodec.encode(board).count, 4 * 1024 * 1024)
+-        var history = try BoardHistory(board: board)
+-        XCTAssertThrowsError(try history.perform(.rename("Changed Board!"), expectedRevision: 9))
+-        XCTAssertEqual(history.board, board)
+-        XCTAssertFalse(history.canUndo)
+-    }
+-
+-    func testUndoAndRedoValidateRestoredContentAtItsNewRevision() throws {
+-        let full = try BoardFixtures.exactSizeBoard(revision: 8)
+-        var smaller = full
+-        let last = smaller.items.removeLast()
+-        smaller.revision = 7
+-        var history = try BoardHistory(board: smaller)
+-        try history.perform(.add(last), expectedRevision: 7)
+-        XCTAssertEqual(history.board, full)
+-        try history.undo(expectedRevision: 8)
+-        let beforeRedo = history.board
+-        XCTAssertThrowsError(try history.redo(expectedRevision: 9))
+-        XCTAssertEqual(history.board, beforeRedo)
+-        XCTAssertTrue(history.canRedo)
+-
+-        var other = try BoardHistory(board: try BoardFixtures.exactSizeBoard(revision: 9))
+-        try other.perform(.delete(last.id), expectedRevision: 9)
+-        let beforeUndo = other.board
+-        XCTAssertThrowsError(try other.undo(expectedRevision: 10))
+-        XCTAssertEqual(other.board, beforeUndo)
+-        XCTAssertTrue(other.canUndo)
+-    }
+-}
+diff --git a/vendor/wearables-kit b/vendor/wearables-kit
+new file mode 120000
+index 0000000000000000000000000000000000000000..0cd43bbee8e2d494d4707d4a75c891d360c48d9d
+--- /dev/null
++++ b/vendor/wearables-kit
+@@ -0,0 +1 @@
++../../wearables-kit
+\ No newline at end of file

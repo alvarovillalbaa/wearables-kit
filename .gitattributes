@@ -1,0 +1,2 @@
+# The leading space on empty context lines is required for git apply.
+migration/*.patch -whitespace

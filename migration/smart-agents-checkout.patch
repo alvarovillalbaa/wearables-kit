@@ -1,0 +1,11 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 48c492c591b800a48602243410b22701fae096e9..b4f590349eca3ec954670ae3d96dc423301ce84f 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -13,4 +13,6 @@ jobs:
+     runs-on: macos-latest
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          submodules: true
+       - run: swift test --package-path packages/apple-core

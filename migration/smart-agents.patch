@@ -1,0 +1,557 @@
+diff --git a/apps/wearos/app/src/main/java/dev/watchagents/wear/HubApi.kt b/apps/wearos/app/src/main/java/dev/watchagents/wear/HubApi.kt
+index e6f60b34912022a80c0586f6cda7e05a1d480a97..722d0779f70f9c133e101dce6e868ca7e40f0de7 100644
+--- a/apps/wearos/app/src/main/java/dev/watchagents/wear/HubApi.kt
++++ b/apps/wearos/app/src/main/java/dev/watchagents/wear/HubApi.kt
+@@ -16,9 +16,6 @@ import java.security.Signature
+ import java.time.Instant
+ import java.util.UUID
+
+-data class Run(val id: String, val title: String, val summary: String?, val status: String, val provider: String, val displayName: String, val hitlId: String?, val hitlLabel: String?, val followUpStatus: String?)
+-data class DailyCount(val day: String, val count: Int)
+-
+ class DeviceIdentity(context: Context) {
+     private val alias = "watch-agents-device"
+     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+@@ -35,7 +32,8 @@ class HubApi(private val context: Context, private val baseUrl: String, private
+             requestMethod = method; connectTimeout = 10_000; readTimeout = 10_000
+             setRequestProperty("content-type", "application/json"); token?.let { setRequestProperty("authorization", "Bearer $it") }
+             if (signed) {
+-                val nonce = UUID.randomUUID().toString(), timestamp = Instant.now().epochSecond.toString()
++                val nonce = UUID.randomUUID().toString()
++                val timestamp = Instant.now().epochSecond.toString()
+                 val hash = MessageDigest.getInstance("SHA-256").digest(payload ?: byteArrayOf()).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                 val message = listOf("watch-agents.action.v2", method, path, timestamp, nonce, hash).joinToString("\n")
+                 setRequestProperty("x-watch-protocol", "2"); setRequestProperty("x-watch-timestamp", timestamp)
+diff --git a/apps/wearos/app/src/main/java/dev/watchagents/wear/WearModels.kt b/apps/wearos/app/src/main/java/dev/watchagents/wear/WearModels.kt
+new file mode 120000
+index 0000000000000000000000000000000000000000..b3ce0be9eba63fc860265f73fb4060c83eb4c594
+--- /dev/null
++++ b/apps/wearos/app/src/main/java/dev/watchagents/wear/WearModels.kt
+@@ -0,0 +1 @@
++../../../../../../../../../vendor/wearables-kit/packages/wear-core/src/main/kotlin/dev/watchagents/wear/WearModels.kt
+\ No newline at end of file
+diff --git a/packages/apple-core b/packages/apple-core
+new file mode 120000
+index 0000000000000000000000000000000000000000..878cafc97a766b6839dcdc4d77dff29ceced00b0
+--- /dev/null
++++ b/packages/apple-core
+@@ -0,0 +1 @@
++../vendor/wearables-kit/packages/apple-core
+\ No newline at end of file
+diff --git a/packages/apple-core/Package.swift b/packages/apple-core/Package.swift
+deleted file mode 100644
+index c5a0f5acfa4fae73b111112ce1b146e92baccfcf..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Package.swift
++++ /dev/null
+@@ -1,19 +0,0 @@
+-// swift-tools-version: 6.0
+-import PackageDescription
+-
+-let package = Package(
+-  name: "AgentHubCore",
+-  platforms: [.macOS(.v14), .iOS(.v17), .watchOS(.v10)],
+-  products: [
+-    .library(name: "AgentHubCore", targets: ["AgentHubCore"]),
+-    .library(name: "AgentHubWidgetModel", targets: ["AgentHubWidgetModel"]),
+-    .library(name: "AgentHubUI", targets: ["AgentHubUI"])
+-  ],
+-  targets: [
+-    .target(name: "AgentHubCore"),
+-    .target(name: "AgentHubWidgetModel"),
+-    .target(name: "AgentHubUI", dependencies: ["AgentHubCore"]),
+-    .testTarget(name: "AgentHubCoreTests", dependencies: ["AgentHubCore"]),
+-    .testTarget(name: "AgentHubWidgetModelTests", dependencies: ["AgentHubWidgetModel"])
+-  ]
+-)
+diff --git a/packages/apple-core/Sources/AgentHubCore/AgentHubClient.swift b/packages/apple-core/Sources/AgentHubCore/AgentHubClient.swift
+deleted file mode 100644
+index 5189e5c0bf7771e1133a4bcb12c6579bde469296..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Sources/AgentHubCore/AgentHubClient.swift
++++ /dev/null
+@@ -1,58 +0,0 @@
+-import Foundation
+-
+-public enum AgentHubError: LocalizedError { case invalidURL, unauthorized, server(String); public var errorDescription: String? { switch self { case .invalidURL: "Invalid hub URL"; case .unauthorized: "Device is not paired"; case .server(let message): message } } }
+-
+-private final class DeviceTransportDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+-  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
+-}
+-public struct AgentHubClient: Sendable {
+-  public let baseURL: URL
+-  public let token: String?
+-  public let signer: (any DeviceSigning)?
+-  private let session: URLSession
+-
+-  private static let deviceSession: URLSession = { let config = URLSessionConfiguration.ephemeral; config.httpShouldSetCookies = false; config.urlCache = nil; config.urlCredentialStorage = nil; config.timeoutIntervalForRequest = 10; return URLSession(configuration: config, delegate: DeviceTransportDelegate(), delegateQueue: nil) }()
+-  public init(baseURL: URL, token: String? = nil, signer: (any DeviceSigning)? = nil, session: URLSession? = nil) { self.baseURL = baseURL; self.token = token; self.signer = signer; self.session = session ?? Self.deviceSession }
+-
+-  public func pair(code: String, label: String, platform: String = "watchos", pushToken: String? = nil, privacyMode: PrivacyMode = .redacted) async throws -> PairingResponse {
+-    guard let signer else { throw AgentHubError.unauthorized }
+-    var body: [String: Any] = ["code": code, "label": label, "platform": platform, "publicKeyPem": signer.publicKeyPEM, "privacyMode": privacyMode.rawValue]
+-    if let pushToken { body["pushToken"] = pushToken }
+-    return try await send(path: "/v1/devices/pair", method: "POST", body: body)
+-  }
+-  public func runs(limit: Int = 20, state: RunStatus? = nil) async throws -> [AgentRun] {
+-    var path = "/v1/runs?limit=\(limit)"; if let state { path += "&state=\(state.rawValue)" }
+-    let response: RunsResponse = try await send(path: path, method: "GET")
+-    return response.runs
+-  }
+-  public func metrics(days: Int = 7, timezone: String = TimeZone.current.identifier) async throws -> MetricsResponse {
+-    try await send(path: "/v1/metrics/runs/daily?days=\(days)&timezone=\(timezone.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "UTC")", method: "GET")
+-  }
+-  public func prepareAction(kind: AgentHubActionKind, subject: String) throws -> AgentHubPreparedAction { guard let signer else { throw AgentHubError.unauthorized }; return try .prepare(kind: kind, subject: subject, signer: signer) }
+-  public func submitPreparedAction(_ action: AgentHubPreparedAction) async throws -> AgentHubActionReceipt { let value = try action.validated(); let receipt: AgentHubActionReceipt = try await send(path: value.path, method: "POST", prepared: value); guard UUID(uuidString: receipt.commandId) != nil else { throw AgentHubError.server("Hub returned an incompatible command receipt; reconcile the saved request") }; return receipt }
+-  public func approve(hitlID: String) async throws { _ = try await submitPreparedAction(prepareAction(kind: .approveHitl, subject: hitlID)) }
+-  public func dispatchFollowUp(runID: String) async throws { _ = try await submitPreparedAction(prepareAction(kind: .dispatchFollowUp, subject: runID)) }
+-  public func updatePushToken(_ pushToken: String?, privacyMode: PrivacyMode) async throws {
+-    var body: [String: Any] = ["privacyMode": privacyMode.rawValue]
+-    if let pushToken { body["pushToken"] = pushToken }
+-    let _: Empty = try await send(path: "/v1/devices/current/push", method: "PUT", body: body)
+-  }
+-
+-  private func send<T: Decodable>(path: String, method: String, body: [String: Any] = [:], prepared: AgentHubPreparedAction? = nil) async throws -> T {
+-    guard let host = baseURL.host, !host.isEmpty, baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil, baseURL.path.isEmpty || baseURL.path == "/", baseURL.scheme == "https" || (baseURL.scheme == "http" && ["localhost","127.0.0.1"].contains(host)), path.hasPrefix("/v1/"), let url = URL(string: path, relativeTo: baseURL) else { throw AgentHubError.invalidURL }
+-    var request = URLRequest(url: url); request.httpMethod = method; request.setValue("application/json", forHTTPHeaderField: "content-type")
+-    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+-    if method != "GET" { request.httpBody = try JSONSerialization.data(withJSONObject: body) }
+-    if let prepared {
+-      request.setValue("2", forHTTPHeaderField: "x-watch-protocol"); request.setValue(prepared.timestamp, forHTTPHeaderField: "x-watch-timestamp")
+-      request.setValue(prepared.nonce, forHTTPHeaderField: "x-watch-nonce"); request.setValue(prepared.signature, forHTTPHeaderField: "x-watch-signature")
+-    }
+-    let (data, response) = try await session.data(for: request); let status = (response as? HTTPURLResponse)?.statusCode ?? 500
+-    guard data.count <= 8 * 1024 * 1024 else { throw AgentHubError.server("Hub response exceeds the device budget") }
+-    if status == 401 { throw AgentHubError.unauthorized }; guard (200..<300).contains(status) else { throw AgentHubError.server(String(data: data, encoding: .utf8) ?? "Request failed") }
+-    if T.self == Empty.self { return Empty() as! T }
+-    let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .custom { value in let container = try value.singleValueContainer(), text = try container.decode(String.self); let fractional = ISO8601DateFormatter(); fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; if let date = fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text) { return date }; throw DecodingError.dataCorruptedError(in: container, debugDescription: "Expected an ISO-8601 date") }; decoder.keyDecodingStrategy = .convertFromSnakeCase
+-    return try decoder.decode(T.self, from: data)
+-  }
+-}
+-private struct Empty: Decodable {}
+diff --git a/packages/apple-core/Sources/AgentHubCore/DeviceIdentity.swift b/packages/apple-core/Sources/AgentHubCore/DeviceIdentity.swift
+deleted file mode 100644
+index d5a31446d22ed4d1cba44b827a7f917f311648e2..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Sources/AgentHubCore/DeviceIdentity.swift
++++ /dev/null
+@@ -1,50 +0,0 @@
+-import CryptoKit
+-import Foundation
+-import Security
+-
+-public protocol DeviceSigning: Sendable {
+-  var publicKeyPEM: String { get }
+-  func signature(for message: String) throws -> String
+-}
+-
+-public final class DeviceIdentity: DeviceSigning, @unchecked Sendable {
+-  private static let keychainService = "dev.watch-agents.identity"
+-  private let key: P256.Signing.PrivateKey
+-
+-  public init() throws {
+-    if let raw = Self.readKey(), let existing = try? P256.Signing.PrivateKey(rawRepresentation: raw) {
+-      key = existing
+-    } else {
+-      let generated = P256.Signing.PrivateKey()
+-      try Self.saveKey(generated.rawRepresentation)
+-      key = generated
+-    }
+-  }
+-
+-  public var publicKeyPEM: String {
+-    // ASN.1 SubjectPublicKeyInfo prefix for an uncompressed NIST P-256 key.
+-    let prefix = Data([0x30,0x59,0x30,0x13,0x06,0x07,0x2a,0x86,0x48,0xce,0x3d,0x02,0x01,0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07,0x03,0x42,0x00])
+-    let der = prefix + key.publicKey.x963Representation
+-    let encoded = der.base64EncodedString(options: [.lineLength64Characters])
+-    return "-----BEGIN PUBLIC KEY-----\n\(encoded)\n-----END PUBLIC KEY-----"
+-  }
+-
+-  public func signature(for message: String) throws -> String {
+-    try key.signature(for: Data(message.utf8)).rawRepresentation.base64EncodedString()
+-  }
+-  public static func forgetLocalIdentity() throws {
+-    let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService] as CFDictionary)
+-    guard status == errSecSuccess || status == errSecItemNotFound else { throw NSError(domain: "AgentHub", code: Int(status)) }
+-  }
+-
+-  private static func readKey() -> Data? {
+-    let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecReturnData as String: true]
+-    var item: CFTypeRef?; guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+-    return item as? Data
+-  }
+-  private static func saveKey(_ data: Data) throws {
+-    let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+-    let status = SecItemAdd(query as CFDictionary, nil)
+-    guard status == errSecSuccess else { throw NSError(domain: "AgentHub", code: Int(status)) }
+-  }
+-}
+diff --git a/packages/apple-core/Sources/AgentHubCore/Models.swift b/packages/apple-core/Sources/AgentHubCore/Models.swift
+deleted file mode 100644
+index 08558e3e575da86e12dcae53b1c6e4f064a14101..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Sources/AgentHubCore/Models.swift
++++ /dev/null
+@@ -1,33 +0,0 @@
+-import Foundation
+-
+-public enum RunStatus: String, Codable, Sendable { case running, completed, failed, cancelled, awaiting_hitl }
+-public enum AgentProvider: String, Codable, Sendable { case hermes, openclaw, claude, codex }
+-public enum PrivacyMode: String, Codable, Sendable { case redacted, summary }
+-
+-public struct AgentRun: Codable, Identifiable, Sendable {
+-  public let id: String
+-  public let title: String
+-  public let summary: String?
+-  public let status: RunStatus
+-  public let provider: AgentProvider
+-  public let displayName: String
+-  public let startedAt: Date
+-  public let updatedAt: Date
+-  public let hitlId: String?
+-  public let hitlLabel: String?
+-  public let hitlDescription: String?
+-  public let hitlRisk: String?
+-  public let hitlExpiresAt: Date?
+-  public let followUpPrompt: String?
+-  public let followUpStatus: String?
+-}
+-
+-public struct DailyRunCount: Codable, Identifiable, Sendable {
+-  public let day: String
+-  public let count: Int
+-  public var id: String { day }
+-}
+-
+-public struct RunsResponse: Codable, Sendable { public let runs: [AgentRun] }
+-public struct MetricsResponse: Codable, Sendable { public let timezone: String; public let days: Int; public let series: [DailyRunCount] }
+-public struct PairingResponse: Codable, Sendable { public let deviceId: String; public let token: String }
+diff --git a/packages/apple-core/Sources/AgentHubCore/PreparedAction.swift b/packages/apple-core/Sources/AgentHubCore/PreparedAction.swift
+deleted file mode 100644
+index 6173b7c5cb4d1a07bf8764f6dc9f8c751c91b4e9..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Sources/AgentHubCore/PreparedAction.swift
++++ /dev/null
+@@ -1,29 +0,0 @@
+-import CryptoKit
+-import Foundation
+-
+-public enum AgentHubActionKind: String, Codable, Sendable { case approveHitl = "approve_hitl", dispatchFollowUp = "dispatch_follow_up" }
+-public struct AgentHubActionReceipt: Codable, Sendable, Equatable { public let commandId: String }
+-public struct AgentHubPreparedAction: Codable, Sendable, Equatable {
+-  public let schema: String
+-  public let version: Int
+-  public let kind: AgentHubActionKind
+-  public let subject: String
+-  public let nonce: String
+-  public let timestamp: String
+-  public let signature: String
+-  public var path: String {
+-    let component = subject.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"))!
+-    return kind == .approveHitl ? "/v1/hitl/\(component)/approve" : "/v1/runs/\(component)/follow-up/dispatch"
+-  }
+-  public func validated() throws -> Self {
+-    guard schema == "watch-agents.prepared-action", version == 2, !subject.isEmpty, subject.count <= 1000, UUID(uuidString: nonce) != nil, nonce == nonce.lowercased(), timestamp.range(of: "^[1-9][0-9]{9,11}$", options: .regularExpression) != nil, let bytes = Data(base64Encoded: signature), bytes.count == 64, bytes.base64EncodedString() == signature else { throw AgentHubError.server("Saved action is invalid; no request was sent") }
+-    return self
+-  }
+-  static func prepare(kind: AgentHubActionKind, subject: String, signer: any DeviceSigning) throws -> Self {
+-    let nonce = UUID().uuidString.lowercased(), timestamp = String(Int(Date().timeIntervalSince1970))
+-    let draft = Self(schema: "watch-agents.prepared-action", version: 2, kind: kind, subject: subject, nonce: nonce, timestamp: timestamp, signature: "")
+-    let hash = SHA256.hash(data: Data("{}".utf8)).map { String(format: "%02x", $0) }.joined()
+-    let message = ["watch-agents.action.v2", "POST", draft.path, timestamp, nonce, hash].joined(separator: "\n")
+-    return try Self(schema: draft.schema, version: draft.version, kind: kind, subject: subject, nonce: nonce, timestamp: timestamp, signature: signer.signature(for: message)).validated()
+-  }
+-}
+diff --git a/packages/apple-core/Sources/AgentHubUI/RunStatusBadge.swift b/packages/apple-core/Sources/AgentHubUI/RunStatusBadge.swift
+deleted file mode 100644
+index 6f2afa7496c743ccf8119c6d3027460c824be0e5..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Sources/AgentHubUI/RunStatusBadge.swift
++++ /dev/null
+@@ -1,9 +0,0 @@
+-import SwiftUI
+-import AgentHubCore
+-
+-public struct RunStatusBadge: View {
+-  public let status: RunStatus
+-  public init(status: RunStatus) { self.status = status }
+-  public var body: some View { Text(status.rawValue.replacingOccurrences(of: "_", with: " ")).font(.caption2).foregroundStyle(color).accessibilityLabel("Run status: \(status.rawValue)") }
+-  private var color: Color { switch status { case .running: .blue; case .awaiting_hitl: .orange; case .completed: .green; case .failed: .red; case .cancelled: .gray } }
+-}
+diff --git a/packages/apple-core/Sources/AgentHubWidgetModel/WidgetSnapshot.swift b/packages/apple-core/Sources/AgentHubWidgetModel/WidgetSnapshot.swift
+deleted file mode 100644
+index 057cd138486ea76733737439f7abf5224155ddbd..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Sources/AgentHubWidgetModel/WidgetSnapshot.swift
++++ /dev/null
+@@ -1,64 +0,0 @@
+-import Foundation
+-
+-public enum WidgetSnapshotError: Error { case invalid, tooLarge, unsafeFile, sharedContainerUnavailable }
+-public struct WidgetSnapshot: Codable, Sendable, Equatable {
+-  public let schema: String
+-  public let version: Int
+-  public let paired: Bool
+-  public let fetchedAt: Date?
+-  public let running: Int
+-  public let approvals: Int
+-  public let followUps: Int
+-  public let recentTitles: [String]
+-  public let readFailed: Bool
+-  public static var unpaired: Self { try! Self(paired: false) }
+-  public init(paired: Bool, fetchedAt: Date? = nil, running: Int = 0, approvals: Int = 0, followUps: Int = 0, titles: [String] = [], showTitles: Bool = false, readFailed: Bool = false) throws {
+-    guard [running, approvals, followUps].allSatisfy({ (0...100).contains($0) }), fetchedAt?.timeIntervalSince1970.isFinite ?? true else { throw WidgetSnapshotError.invalid }
+-    guard paired || (fetchedAt == nil && running == 0 && approvals == 0 && followUps == 0) else { throw WidgetSnapshotError.invalid }
+-    self.schema = "watch-agents.widget-snapshot"; self.version = 1; self.paired = paired; self.fetchedAt = fetchedAt
+-    self.running = running; self.approvals = approvals; self.followUps = followUps
+-    self.recentTitles = showTitles ? titles.prefix(3).map { String($0.prefix(160)) } : []; self.readFailed = readFailed
+-  }
+-  public func validated() throws -> Self {
+-    guard schema == "watch-agents.widget-snapshot", version == 1, recentTitles.count <= 3, recentTitles.allSatisfy({ $0.count <= 160 }), paired || recentTitles.isEmpty else { throw WidgetSnapshotError.invalid }
+-    _ = try Self(paired: paired, fetchedAt: fetchedAt, running: running, approvals: approvals, followUps: followUps, readFailed: readFailed)
+-    return self
+-  }
+-  public func isStale(at now: Date = Date()) -> Bool { readFailed || (fetchedAt.map { now.timeIntervalSince($0) > 300 || now.timeIntervalSince($0) < -300 } ?? true) }
+-}
+-
+-public struct WidgetSnapshotCache: Sendable {
+-  public let directory: URL
+-  public init(directory: URL) { self.directory = directory }
+-  public static func shared(group: String) throws -> Self {
+-    guard let directory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { throw WidgetSnapshotError.sharedContainerUnavailable }
+-    return Self(directory: directory)
+-  }
+-  private var file: URL { directory.appendingPathComponent("watch-agents-snapshot.json") }
+-  private func checkFile() throws -> Bool {
+-    var isDirectory: ObjCBool = false
+-    guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) else {
+-      if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { throw WidgetSnapshotError.unsafeFile }
+-      return false
+-    }
+-    let values = try file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
+-    guard values.isSymbolicLink != true, values.isRegularFile == true, !isDirectory.boolValue else { throw WidgetSnapshotError.unsafeFile }
+-    guard (values.fileSize ?? 65537) <= 65536 else { throw WidgetSnapshotError.tooLarge }; return true
+-  }
+-  public func read() throws -> WidgetSnapshot {
+-    guard try checkFile() else { return .unpaired }
+-    let bytes = try Data(contentsOf: file); guard bytes.count <= 65536 else { throw WidgetSnapshotError.tooLarge }
+-    let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+-    return try decoder.decode(WidgetSnapshot.self, from: bytes).validated()
+-  }
+-  public func write(_ snapshot: WidgetSnapshot) throws {
+-    _ = try snapshot.validated()
+-    let existed = FileManager.default.fileExists(atPath: directory.path)
+-    if existed { let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]); guard values.isDirectory == true, values.isSymbolicLink != true else { throw WidgetSnapshotError.unsafeFile } }
+-    else { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+-    _ = try checkFile()
+-    let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
+-    let bytes = try encoder.encode(snapshot); guard bytes.count <= 65536 else { throw WidgetSnapshotError.tooLarge }
+-    try bytes.write(to: file, options: .atomic); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+-  }
+-}
+diff --git a/packages/apple-core/Tests/AgentHubCoreTests/ActionProtocolTests.swift b/packages/apple-core/Tests/AgentHubCoreTests/ActionProtocolTests.swift
+deleted file mode 100644
+index 45e19cdb9e7ca27d650c84893576521156cc822f..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Tests/AgentHubCoreTests/ActionProtocolTests.swift
++++ /dev/null
+@@ -1,73 +0,0 @@
+-import CryptoKit
+-import Foundation
+-import Testing
+-@testable import AgentHubCore
+-
+-private final class Captured: @unchecked Sendable {
+-  private let lock = NSLock()
+-  private var requests: [URLRequest] = []
+-  func append(_ request: URLRequest) { lock.lock(); defer { lock.unlock() }; requests.append(request) }
+-  func last() -> URLRequest? { lock.lock(); defer { lock.unlock() }; return requests.last }
+-}
+-private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
+-  static let captured = Captured()
+-  override class func canInit(with request: URLRequest) -> Bool { true }
+-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+-  override func startLoading() {
+-    Self.captured.append(request)
+-    let response = HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+-    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+-    client?.urlProtocol(self, didLoad: Data("{\"commandId\":\"00000000-0000-4000-8000-000000000001\"}".utf8)); client?.urlProtocolDidFinishLoading(self)
+-  }
+-  override func stopLoading() {}
+-}
+-private final class FixtureSigner: DeviceSigning, @unchecked Sendable {
+-  let key = P256.Signing.PrivateKey()
+-  var publicKeyPEM: String { key.publicKey.pemRepresentation }
+-  func signature(for message: String) throws -> String { try key.signature(for: Data(message.utf8)).rawRepresentation.base64EncodedString() }
+-}
+-
+-@Suite(.serialized)
+-struct ActionProtocolTests {
+-  private func capturedAction(_ run: (AgentHubClient) async throws -> Void) async throws -> (URLRequest, FixtureSigner, String) {
+-    let signer = FixtureSigner(), config = URLSessionConfiguration.ephemeral
+-    config.protocolClasses = [FixtureProtocol.self]
+-    let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+-    let client = AgentHubClient(baseURL: URL(string: "https://authored.example.test")!, token: "authored-device-fixture", signer: signer, session: session)
+-    try await run(client)
+-    let request = try #require(FixtureProtocol.captured.last())
+-    let nonce = try #require(request.value(forHTTPHeaderField: "x-watch-nonce")), timestamp = try #require(request.value(forHTTPHeaderField: "x-watch-timestamp"))
+-    #expect(request.value(forHTTPHeaderField: "x-watch-protocol") == "2")
+-    #expect(nonce == nonce.lowercased()); #expect(UUID(uuidString: nonce) != nil)
+-    #expect(abs((Double(timestamp) ?? 0) - Date().timeIntervalSince1970) < 10)
+-    let requestURL = try #require(request.url)
+-    let path = try #require(URLComponents(url: requestURL, resolvingAgainstBaseURL: false)?.percentEncodedPath)
+-    let body = request.httpBody ?? Data()
+-    // URLSession may deliver the body as a stream to a protocol implementation.
+-    let bytes: Data
+-    if let stream = request.httpBodyStream {
+-      stream.open(); defer { stream.close() }; var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
+-      while stream.hasBytesAvailable { let count = stream.read(&buffer, maxLength: buffer.count); if count <= 0 { break }; data.append(contentsOf: buffer.prefix(count)) }; bytes = data
+-    } else { bytes = body }
+-    #expect(String(data: bytes, encoding: .utf8) == "{}")
+-    let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+-    let message = ["watch-agents.action.v2", "POST", path, timestamp, nonce, hash].joined(separator: "\n")
+-    let encoded = try #require(request.value(forHTTPHeaderField: "x-watch-signature")), signature = try P256.Signing.ECDSASignature(rawRepresentation: try #require(Data(base64Encoded: encoded)))
+-    #expect(signer.key.publicKey.isValidSignature(signature, for: Data(message.utf8)))
+-    return (request, signer, String(data: bytes, encoding: .utf8)!)
+-  }
+-  @Test func nativeApprovalSignsExactBodyAndEncodedPath() async throws {
+-    let (request, signer, body) = try await capturedAction { try await $0.approve(hitlID: "native /批准") }
+-    #expect(request.url!.absoluteString.contains("native%20%2F%E6%89%B9%E5%87%86"))
+-    if let output = ProcessInfo.processInfo.environment["WATCH_AGENTS_VECTOR_OUT"] {
+-      let path = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.percentEncodedPath
+-      let headers = Dictionary(uniqueKeysWithValues: ["x-watch-protocol", "x-watch-timestamp", "x-watch-nonce", "x-watch-signature"].map { ($0, request.value(forHTTPHeaderField: $0)!) })
+-      let vector: [String: Any] = ["schema": "watch-agents.native-action-vector", "version": 2, "publicKeyPem": signer.publicKeyPEM, "path": path, "body": body, "headers": headers]
+-      try JSONSerialization.data(withJSONObject: vector, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: output), options: .withoutOverwriting)
+-    }
+-  }
+-  @Test func nativeFollowUpEncodesItsRunIdentifier() async throws {
+-    let (request, _, _) = try await capturedAction { try await $0.dispatchFollowUp(runID: "hermes:a:run/1") }
+-    #expect(request.url!.absoluteString.hasSuffix("/v1/runs/hermes%3Aa%3Arun%2F1/follow-up/dispatch"))
+-  }
+-}
+diff --git a/packages/apple-core/Tests/AgentHubCoreTests/AgentHubCoreTests.swift b/packages/apple-core/Tests/AgentHubCoreTests/AgentHubCoreTests.swift
+deleted file mode 100644
+index 29e6bd4e8c1f4f23abde06c041c1e7fe80bcc09b..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Tests/AgentHubCoreTests/AgentHubCoreTests.swift
++++ /dev/null
+@@ -1,4 +0,0 @@
+-import Testing
+-@testable import AgentHubCore
+-
+-@Test func publicKeyIsPEM() throws { #expect(try DeviceIdentity().publicKeyPEM.contains("BEGIN PUBLIC KEY")) }
+diff --git a/packages/apple-core/Tests/AgentHubCoreTests/PreparedActionTests.swift b/packages/apple-core/Tests/AgentHubCoreTests/PreparedActionTests.swift
+deleted file mode 100644
+index 557974e0afac50b573024460aac268b55399b530..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Tests/AgentHubCoreTests/PreparedActionTests.swift
++++ /dev/null
+@@ -1,62 +0,0 @@
+-import CryptoKit
+-import Foundation
+-import Testing
+-@testable import AgentHubCore
+-
+-private final class RequestFixture: @unchecked Sendable {
+-  private let lock = NSLock()
+-  private var requests: [URLRequest] = []
+-  func append(_ value: URLRequest) { lock.lock(); defer { lock.unlock() }; requests.append(value) }
+-  func all() -> [URLRequest] { lock.lock(); defer { lock.unlock() }; return requests }
+-}
+-private final class PreparedProtocol: URLProtocol, @unchecked Sendable {
+-  static let captured = RequestFixture()
+-  override class func canInit(with request: URLRequest) -> Bool { true }
+-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+-  override func startLoading() {
+-    Self.captured.append(request)
+-    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: ["Content-Type":"application/json"])!, cacheStoragePolicy: .notAllowed)
+-    let body = request.url!.path == "/v1/runs" ? "{\"runs\":[{\"id\":\"authored\",\"title\":\"Authored\",\"status\":\"running\",\"provider\":\"hermes\",\"display_name\":\"Authored\",\"started_at\":\"2026-11-14T12:00:00.123Z\",\"updated_at\":\"2026-11-14T12:00:01Z\"}]}" : "{\"commandId\":\"00000000-0000-4000-8000-000000000002\"}"
+-    client?.urlProtocol(self, didLoad: Data(body.utf8)); client?.urlProtocolDidFinishLoading(self)
+-  }
+-  override func stopLoading() {}
+-}
+-private final class PreparedSigner: DeviceSigning, @unchecked Sendable {
+-  let key = P256.Signing.PrivateKey()
+-  var publicKeyPEM: String { key.publicKey.pemRepresentation }
+-  func signature(for message: String) throws -> String { try key.signature(for: Data(message.utf8)).rawRepresentation.base64EncodedString() }
+-}
+-@Suite(.serialized)
+-struct PreparedActionTests {
+-  private func fixture() -> (AgentHubClient, URLSession) {
+-    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [PreparedProtocol.self]
+-    let session = URLSession(configuration: config)
+-    return (AgentHubClient(baseURL: URL(string: "https://authored.example.test")!, token: "authored-device-fixture", signer: PreparedSigner(), session: session), session)
+-  }
+-  @Test func savedRequestRoundTripRetainsItsActualWireOnRetry() async throws {
+-    let (client, session) = fixture(); defer { session.invalidateAndCancel() }
+-    let prepared = try client.prepareAction(kind: .approveHitl, subject: "saved /批准")
+-    let restored = try JSONDecoder().decode(AgentHubPreparedAction.self, from: JSONEncoder().encode(prepared)); #expect(try restored.validated() == prepared)
+-    let first = try await client.submitPreparedAction(prepared), second = try await client.submitPreparedAction(restored)
+-    #expect(first == second)
+-    let requests = PreparedProtocol.captured.all().filter { $0.url?.absoluteString.contains("saved%20%2F") == true }; #expect(requests.count == 2)
+-    for name in ["x-watch-protocol","x-watch-timestamp","x-watch-nonce","x-watch-signature"] { #expect(requests[0].value(forHTTPHeaderField: name) == requests[1].value(forHTTPHeaderField: name)) }
+-  }
+-  @Test func malformedSavedSignatureCannotBeSubmitted() async throws {
+-    let (client, session) = fixture(); defer { session.invalidateAndCancel() }
+-    let action = try client.prepareAction(kind: .approveHitl, subject: "authored")
+-    var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String:Any]); object["signature"] = "invalid"
+-    let invalid = try JSONDecoder().decode(AgentHubPreparedAction.self, from: JSONSerialization.data(withJSONObject: object))
+-    let before = PreparedProtocol.captured.all().count; await #expect(throws: (any Error).self) { try await client.submitPreparedAction(invalid) }; #expect(PreparedProtocol.captured.all().count == before)
+-  }
+-  @Test func bothPostgresFractionalAndWholeSecondDatesDecode() async throws {
+-    let (client, session) = fixture(); defer { session.invalidateAndCancel() }
+-    let runs = try await client.runs(); #expect(runs.count == 1); #expect(runs[0].updatedAt > runs[0].startedAt)
+-  }
+-  @Test func credentialBearingOrRemotePlaintextHubIsRefusedBeforeTransport() async throws {
+-    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [PreparedProtocol.self]; let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+-    let before = PreparedProtocol.captured.all().count
+-    for text in ["http://authored.example.test", "https://owner:authored@example.test", "https://authored.example.test/prefix", "https://authored.example.test?query=1"] { let client = AgentHubClient(baseURL: URL(string: text)!, token: "authored-fixture", session: session); await #expect(throws: (any Error).self) { try await client.runs() } }
+-    #expect(PreparedProtocol.captured.all().count == before)
+-  }
+-}
+diff --git a/packages/apple-core/Tests/AgentHubWidgetModelTests/WidgetSnapshotTests.swift b/packages/apple-core/Tests/AgentHubWidgetModelTests/WidgetSnapshotTests.swift
+deleted file mode 100644
+index 2370a40d2958dcca17fc492b76187d144f13be47..0000000000000000000000000000000000000000
+--- a/packages/apple-core/Tests/AgentHubWidgetModelTests/WidgetSnapshotTests.swift
++++ /dev/null
+@@ -1,42 +0,0 @@
+-import Foundation
+-import Testing
+-@testable import AgentHubWidgetModel
+-
+-@Suite struct WidgetSnapshotTests {
+-  @Test func defaultSnapshotHasNoPrivateSourceTitles() throws {
+-    let snapshot = try WidgetSnapshot(paired: true, fetchedAt: Date(timeIntervalSince1970: 1_700_000_000), running: 2, approvals: 1, titles: ["Authored private title"], showTitles: false)
+-    let text = String(data: try JSONEncoder().encode(snapshot), encoding: .utf8)!
+-    #expect(!text.contains("Authored private title")); #expect(snapshot.recentTitles.isEmpty)
+-    #expect(!text.contains("token")); #expect(!text.contains("privateKey")); #expect(!text.contains("origin"))
+-  }
+-  @Test func explicitTitlesAreBoundedAndLiteral() throws {
+-    let snapshot = try WidgetSnapshot(paired: true, titles: [String(repeating: "界", count: 300), "<script>literal</script>", "Third", "Fourth"], showTitles: true)
+-    #expect(snapshot.recentTitles.count == 3); #expect(snapshot.recentTitles[0].count == 160); #expect(snapshot.recentTitles[1] == "<script>literal</script>")
+-  }
+-  @Test func freshnessDistinguishesOldFutureAndFailedReads() throws {
+-    let now = Date(timeIntervalSince1970: 1_700_000_000)
+-    #expect(!(try WidgetSnapshot(paired: true, fetchedAt: now)).isStale(at: now))
+-    #expect((try WidgetSnapshot(paired: true, fetchedAt: now.addingTimeInterval(-301))).isStale(at: now))
+-    #expect((try WidgetSnapshot(paired: true, fetchedAt: now.addingTimeInterval(301))).isStale(at: now))
+-    #expect((try WidgetSnapshot(paired: true, fetchedAt: now, readFailed: true)).isStale(at: now))
+-    #expect(WidgetSnapshot.unpaired.isStale(at: now))
+-  }
+-  @Test func actualFileRoundTripAndPrivatePermissions() throws {
+-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("watch-agents-widget-" + UUID().uuidString)
+-    defer { try? FileManager.default.removeItem(at: directory) }
+-    let cache = WidgetSnapshotCache(directory: directory), snapshot = try WidgetSnapshot(paired: true, fetchedAt: Date(timeIntervalSince1970: 1_700_000_000), running: 3, followUps: 2)
+-    #expect(try cache.read() == .unpaired); try cache.write(snapshot); #expect(try cache.read() == snapshot)
+-    let permissions = try FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent("watch-agents-snapshot.json").path)[.posixPermissions] as? NSNumber
+-    #expect(permissions?.intValue == 0o600)
+-  }
+-  @Test func corruptOversizedAndSymlinkCacheIsNeverReset() throws {
+-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("watch-agents-widget-" + UUID().uuidString)
+-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+-    defer { try? FileManager.default.removeItem(at: directory) }
+-    let file = directory.appendingPathComponent("watch-agents-snapshot.json"), target = directory.appendingPathComponent("owned-target.txt"), cache = WidgetSnapshotCache(directory: directory)
+-    try Data("invalid".utf8).write(to: file); #expect(throws: (any Error).self) { try cache.read() }; #expect(try String(contentsOf: file, encoding: .utf8) == "invalid")
+-    try Data(repeating: 65, count: 65537).write(to: file); #expect(throws: (any Error).self) { try cache.read() }; #expect(try Data(contentsOf: file).count == 65537)
+-    try FileManager.default.removeItem(at: file); try Data("Keep authored target".utf8).write(to: target); try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+-    #expect(throws: (any Error).self) { try cache.read() }; #expect(throws: (any Error).self) { try cache.write(.unpaired) }; #expect(try String(contentsOf: target, encoding: .utf8) == "Keep authored target")
+-  }
+-}
+diff --git a/vendor/wearables-kit b/vendor/wearables-kit
+new file mode 120000
+index 0000000000000000000000000000000000000000..0cd43bbee8e2d494d4707d4a75c891d360c48d9d
+--- /dev/null
++++ b/vendor/wearables-kit
+@@ -0,0 +1 @@
++../../wearables-kit
+\ No newline at end of file

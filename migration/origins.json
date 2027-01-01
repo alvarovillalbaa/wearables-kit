@@ -1,0 +1,85 @@
+{
+  "patches": {
+    "smart-agents-checkout.patch": "8bed5a2446c12f287e22492990ba01156867a7e627e44d8ac873d6ef0408c58c",
+    "smart-agents.patch": "11ee908be07b52c46ae739d843b8606ee7f07217555e1d20be1d6b807d7fe1c0",
+    "spatial-whiteboard.patch": "ab262fcab6cd3eb5421fff41cd1788d43f00566769eb874c8c05b67561a31f69"
+  },
+  "sources": {
+    "smart-agents": {
+      "copies": {
+        "packages/apple-core/LICENSE": "LICENSE",
+        "packages/apple-core/Package.swift": "packages/apple-core/Package.swift",
+        "packages/apple-core/Sources/AgentHubCore/AgentHubClient.swift": "packages/apple-core/Sources/AgentHubCore/AgentHubClient.swift",
+        "packages/apple-core/Sources/AgentHubCore/DeviceIdentity.swift": "packages/apple-core/Sources/AgentHubCore/DeviceIdentity.swift",
+        "packages/apple-core/Sources/AgentHubCore/Models.swift": "packages/apple-core/Sources/AgentHubCore/Models.swift",
+        "packages/apple-core/Sources/AgentHubCore/PreparedAction.swift": "packages/apple-core/Sources/AgentHubCore/PreparedAction.swift",
+        "packages/apple-core/Sources/AgentHubUI/RunStatusBadge.swift": "packages/apple-core/Sources/AgentHubUI/RunStatusBadge.swift",
+        "packages/apple-core/Sources/AgentHubWidgetModel/WidgetSnapshot.swift": "packages/apple-core/Sources/AgentHubWidgetModel/WidgetSnapshot.swift",
+        "packages/apple-core/Tests/AgentHubCoreTests/ActionProtocolTests.swift": "packages/apple-core/Tests/AgentHubCoreTests/ActionProtocolTests.swift",
+        "packages/apple-core/Tests/AgentHubCoreTests/AgentHubCoreTests.swift": "packages/apple-core/Tests/AgentHubCoreTests/AgentHubCoreTests.swift",
+        "packages/apple-core/Tests/AgentHubCoreTests/PreparedActionTests.swift": "packages/apple-core/Tests/AgentHubCoreTests/PreparedActionTests.swift",
+        "packages/apple-core/Tests/AgentHubWidgetModelTests/WidgetSnapshotTests.swift": "packages/apple-core/Tests/AgentHubWidgetModelTests/WidgetSnapshotTests.swift",
+        "packages/wear-core/LICENSE": "LICENSE"
+      },
+      "origins": {
+        ".github/workflows/ci.yml": "48c492c591b800a48602243410b22701fae096e9",
+        "LICENSE": "190f53809d0fdb2e836a4c0a3f27ed60f85ef940",
+        "apps/wearos/app/src/main/java/dev/watchagents/wear/HubApi.kt": "e6f60b34912022a80c0586f6cda7e05a1d480a97",
+        "packages/apple-core/Package.swift": "c5a0f5acfa4fae73b111112ce1b146e92baccfcf",
+        "packages/apple-core/Sources/AgentHubCore/AgentHubClient.swift": "5189e5c0bf7771e1133a4bcb12c6579bde469296",
+        "packages/apple-core/Sources/AgentHubCore/DeviceIdentity.swift": "d5a31446d22ed4d1cba44b827a7f917f311648e2",
+        "packages/apple-core/Sources/AgentHubCore/Models.swift": "08558e3e575da86e12dcae53b1c6e4f064a14101",
+        "packages/apple-core/Sources/AgentHubCore/PreparedAction.swift": "6173b7c5cb4d1a07bf8764f6dc9f8c751c91b4e9",
+        "packages/apple-core/Sources/AgentHubUI/RunStatusBadge.swift": "6f2afa7496c743ccf8119c6d3027460c824be0e5",
+        "packages/apple-core/Sources/AgentHubWidgetModel/WidgetSnapshot.swift": "057cd138486ea76733737439f7abf5224155ddbd",
+        "packages/apple-core/Tests/AgentHubCoreTests/ActionProtocolTests.swift": "45e19cdb9e7ca27d650c84893576521156cc822f",
+        "packages/apple-core/Tests/AgentHubCoreTests/AgentHubCoreTests.swift": "29e6bd4e8c1f4f23abde06c041c1e7fe80bcc09b",
+        "packages/apple-core/Tests/AgentHubCoreTests/PreparedActionTests.swift": "557974e0afac50b573024460aac268b55399b530",
+        "packages/apple-core/Tests/AgentHubWidgetModelTests/WidgetSnapshotTests.swift": "2370a40d2958dcca17fc492b76187d144f13be47"
+      },
+      "repository": "alvarovillalbaa/smart-agents",
+      "revision": "cee5303266f431f926e5ca3c30700f3a680f474d"
+    },
+    "spatial-whiteboard": {
+      "copies": {
+        "packages/board-core/LICENSE": "LICENSE",
+        "packages/board-core/Package.swift": "Package.swift",
+        "packages/board-core/Sources/BoardCore/BoardCodec.swift": "Sources/BoardCore/BoardCodec.swift",
+        "packages/board-core/Sources/BoardCore/BoardGeometry.swift": "Sources/BoardCore/BoardGeometry.swift",
+        "packages/board-core/Sources/BoardCore/BoardHistory.swift": "Sources/BoardCore/BoardHistory.swift",
+        "packages/board-core/Sources/BoardCore/BoardSVG.swift": "Sources/BoardCore/BoardSVG.swift",
+        "packages/board-core/Sources/BoardCore/JSONStructure.swift": "Sources/BoardCore/JSONStructure.swift",
+        "packages/board-core/Sources/BoardCore/Models.swift": "Sources/BoardCore/Models.swift",
+        "packages/board-core/Sources/BoardCore/Validation.swift": "Sources/BoardCore/Validation.swift",
+        "packages/board-core/Tests/BoardCoreTests/BoardBatchEditingTests.swift": "Tests/BoardCoreTests/BoardBatchEditingTests.swift",
+        "packages/board-core/Tests/BoardCoreTests/BoardCodecTests.swift": "Tests/BoardCoreTests/BoardCodecTests.swift",
+        "packages/board-core/Tests/BoardCoreTests/BoardFixtures.swift": "Tests/BoardCoreTests/BoardFixtures.swift",
+        "packages/board-core/Tests/BoardCoreTests/BoardGeometrySVGTests.swift": "Tests/BoardCoreTests/BoardGeometrySVGTests.swift",
+        "packages/board-core/Tests/BoardCoreTests/BoardHistoryTests.swift": "Tests/BoardCoreTests/BoardHistoryTests.swift"
+      },
+      "origins": {
+        "LICENSE": "5fb52b674e5a4d756d26a8fc3619651bb3b28798",
+        "Package.swift": "9bc2eea9c34e3d09c41f44f9529ec68b31947d12",
+        "Sources/BoardCore/BoardCodec.swift": "38691b3f6c16c38c73ddc9d50d98764e4436bbf1",
+        "Sources/BoardCore/BoardGeometry.swift": "3064a1b66bdd38136dd475a198f8c4a347a60c73",
+        "Sources/BoardCore/BoardHistory.swift": "7f7774477b193abb5fb61bbb5e3068eff121cf64",
+        "Sources/BoardCore/BoardSVG.swift": "d05e2f07a82dff72d4e742710a25b0e123401a5d",
+        "Sources/BoardCore/JSONStructure.swift": "cf6a05035d49f7101c177dd243f83d0e9a7eac27",
+        "Sources/BoardCore/Models.swift": "5ceccf14049dcd4fd8d3a6bc283dae06ed152ac6",
+        "Sources/BoardCore/Validation.swift": "50f096a38451ed293a194ad7d75952fa58eb9663",
+        "Tests/BoardCoreTests/BoardBatchEditingTests.swift": "09b4b1e8b96a6d30f8df2afc03849eb320af044e",
+        "Tests/BoardCoreTests/BoardCodecTests.swift": "3fb6aa389c9d36d1723a1490a11bd4f3492223c0",
+        "Tests/BoardCoreTests/BoardFixtures.swift": "3878df4e9411f210f88d2d5cfe29578895f2f198",
+        "Tests/BoardCoreTests/BoardGeometrySVGTests.swift": "f16dfcea2e3b64dd1d20f924e144be44ef7eec71",
+        "Tests/BoardCoreTests/BoardHistoryTests.swift": "6e11ccd7a6c7731db6ef337e3f5c30ed12ab9f7f"
+      },
+      "repository": "alvarovillalbaa/spatial-whiteboard",
+      "revision": "e505ce7b15388c7d224e97da55492020abcb5f04"
+    }
+  },
+  "wear_models": {
+    "owner": "apps/wearos/app/src/main/java/dev/watchagents/wear/HubApi.kt",
+    "path": "packages/wear-core/src/main/kotlin/dev/watchagents/wear/WearModels.kt",
+    "sha256": "e504fbb0e43e549f4dcf745225e6db6919c48572ad67ac80cf8b0d6481f2809f"
+  }
+}
