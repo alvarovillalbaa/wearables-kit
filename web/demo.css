@@ -16,3 +16,15 @@ select, button { background: white; color: #18433f; border: 1px solid #68867f; b
 button { flex: auto; font-weight: 600 }
 button:disabled { opacity: .6; cursor: default }
 :focus-visible { outline: 3px solid #9a4105; outline-offset: 3px }
+main { width: min(94%, 39rem) }
+.summary { font-weight: 600; margin-top: 1rem; color: #1d5a50 }
+.settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem }
+#prompt { background: #fff0cf; border-left: .3rem solid #98610c; padding: 1rem; border-radius: .5rem }
+#prompt .buttons { margin-bottom: 0 }
+#allow { color: white; background: #045a52 }
+#events { font-size: .9rem; padding-left: 1.5rem; overflow-wrap: anywhere }
+#empty { color: #355b58 }
+button { min-width: 0; overflow-wrap: anywhere }
+button:disabled { cursor: default; opacity: 1; background: #f0f3f1; color: #53625e; border-color: #b7c5c1 }
+#take:disabled { color: #53625e; background: #f0f3f1; border-color: #b7c5c1 }
+input, select, .settings label { min-width: 0 }

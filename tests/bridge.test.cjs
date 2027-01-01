@@ -115,3 +115,147 @@ test("explicit simulator is reusable and removable for each app", async () => {
     assert.equal(bridge.available, false);
   }
 });
+
+function lab(options = {}) {
+  const b = browser(true);
+  const provider = b.window.WearablesSimulator.createProvider({ asset: jpeg, delay: 2, ...options });
+  function ready(app) {
+    const host = provider.app(app);
+    assert.ok(host.respond(host.register(), true));
+    assert.ok(host.respond(host.requestPermission(), true));
+    return host;
+  }
+  return { ...b, provider, ready };
+}
+
+test("registration and camera consent are separate, scoped and revocable", async t => {
+  const { provider, create } = lab();
+  t.after(provider.dispose);
+  const a = provider.app("travel"), b = provider.app("memory");
+  const journal = create("travel");
+  await assert.rejects(journal.photo("before"), { code: "registration" });
+  assert.throws(() => a.requestPermission(), { code: "registration" });
+  const deniedLink = a.register();
+  assert.ok(a.respond(deniedLink, false));
+  assert.equal(a.state().registered, false);
+  const link = a.register();
+  assert.equal(b.respond(link, true), false);
+  assert.ok(a.respond(link, true));
+  assert.equal(a.respond(link, true), false);
+  assert.equal(a.state().permission, "unknown");
+  assert.ok(a.respond(a.requestPermission(), false));
+  await assert.rejects(journal.photo("denied"), { code: "denied" });
+  assert.ok(a.respond(a.requestPermission(), true));
+  const result = journal.photo("active");
+  assert.equal(a.state().capture, "confirming");
+  assert.ok(a.respond(a.state().token, true));
+  assert.equal((await result).source, "simulator");
+  assert.equal(b.state().registered, false);
+  assert.equal(b.state().permission, "unknown");
+  const revoked = journal.photo("new");
+  a.revoke();
+  await assert.rejects(revoked, { code: "denied" });
+  a.unregister();
+  assert.equal(a.state().permission, "unknown");
+  await assert.rejects(journal.photo("removed"), { code: "registration" });
+});
+
+test("disconnection invalidates pending grants and never restarts capture on reconnect", async t => {
+  const { provider, create } = lab();
+  t.after(provider.dispose);
+  const host = provider.app("workbench"), app = create("workbench");
+  host.respond(host.register(), true);
+  const pending = host.requestPermission();
+  host.disconnect();
+  assert.equal(host.respond(pending, true), false);
+  assert.throws(() => host.requestPermission(), { code: "disconnected" });
+  host.reconnect();
+  assert.equal(host.state().permission, "unknown");
+  host.respond(host.requestPermission(), true);
+  const capture = app.photo("screws");
+  host.respond(host.state().token, true);
+  host.disconnect();
+  await assert.rejects(capture, { code: "disconnected" });
+  await assert.rejects(app.photo("offline"), { code: "disconnected" });
+  host.reconnect();
+  assert.equal(host.state().capture, "idle");
+  const again = app.photo("board");
+  assert.equal(host.replay(), true);
+  assert.equal(host.state().capture, "confirming");
+  host.respond(host.state().token, true);
+  assert.equal((await again).context, "board");
+});
+
+test("cross-app concurrency has separate permissions, cancellation, and late responses", async t => {
+  const { provider, create, ready } = lab({ delay: 8 });
+  t.after(provider.dispose);
+  const first = ready("workbench"), second = ready("travel");
+  const workbench = create("workbench"), travel = create("travel");
+  const a = workbench.photo("step.1"), b = travel.photo("step.1");
+  const token = first.state().token;
+  assert.equal(second.respond(token, true), false);
+  assert.ok(first.respond(token, true));
+  assert.ok(second.respond(second.state().token, true));
+  assert.notEqual(first.state().request, second.state().request);
+  await assert.rejects(workbench.photo("other"), { code: "busy" });
+  workbench.cancel();
+  await assert.rejects(a, { code: "cancelled" });
+  assert.equal(first.state().capture, "idle");
+  assert.equal(first.replay(), true);
+  assert.equal((await b).app, "travel");
+  const c = workbench.photo("step.2");
+  first.replay();
+  first.respond(first.state().token, false);
+  await assert.rejects(c, { code: "cancelled" });
+  const d = workbench.photo("step.3");
+  first.replay();
+  first.respond(first.state().token, true);
+  assert.equal((await d).context, "step.3");
+});
+
+test("battery reserve safely blocks or interrupts the camera, never local embeddings", async t => {
+  const { provider, create, ready } = lab({ embed: () => ({
+    provider: "fixture", model: "synthetic", dimensions: 2, vector: [1, 0],
+  }) });
+  t.after(provider.dispose);
+  const host = ready("memory"), app = create("memory");
+  host.setBattery(10);
+  await assert.rejects(app.photo("low"), { code: "battery" });
+  assert.throws(() => host.setBattery(101), /Battery/);
+  host.setBattery(11);
+  const pending = app.photo("last");
+  host.respond(host.state().token, true);
+  host.setBattery(0);
+  await assert.rejects(pending, { code: "battery" });
+  host.disconnect();
+  assert.equal((await app.embed("local")).model, "synthetic");
+  host.reconnect();
+  host.setBattery(null);
+  const request = app.photo("unknown");
+  host.respond(host.state().token, true);
+  assert.equal((await request).kind, "photo");
+  assert.equal(provider.app("travel").state().battery, null);
+});
+
+test("late confirmation, hidden pages and disposal cannot leak work to the next lab", async () => {
+  const { provider, create, ready, tick, window } = lab();
+  const host = ready("memory"), app = create("memory");
+  assert.throws(() => host.setDelay(-1), /Delay/);
+  const first = app.photo("a");
+  tick(75001);
+  host.respond(host.state().token, true);
+  await assert.rejects(first, { code: "expired" });
+  const hidden = app.photo("b");
+  window.document.hidden = true;
+  window.document.dispatchEvent(new Event("visibilitychange"));
+  await assert.rejects(hidden, { code: "cancelled" });
+  window.document.hidden = false;
+  const last = app.photo("c"), vector = app.embed("nothing");
+  provider.dispose();
+  await assert.rejects(last, { code: "unavailable" });
+  await assert.rejects(vector, { code: "unavailable" });
+  assert.equal(app.available, false);
+  const other = window.WearablesSimulator.createProvider({ asset: jpeg });
+  assert.equal(other.app("memory").state().registered, false);
+  other.dispose();
+});
