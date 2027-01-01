@@ -9,7 +9,7 @@ import re
 import tempfile
 import unittest
 
-from ios.prepare import make, PROJECTS
+from ios.prepare import make, PROJECTS, PROFILES
 from migration.migrate import audit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,9 @@ class Kit(unittest.TestCase):
         for name, (directory, page, _) in PROJECTS.items():
             path = self.workspace / directory / "dist" / page
             path.parent.mkdir(parents=True)
-            path.write_text(f"<html><body>{name} WearablesBridge wearables:capture</body></html>")
+            app = PROFILES[name][0]
+            path.write_text(f"""<html><body>{name} wearables:capture
+                <script>window.WearablesBridge.create('{app}')</script></body></html>""")
             self.files[name] = path
 
     def generate(self, selection=None, prefix="org.example.demo"):
@@ -62,6 +64,14 @@ class Kit(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.generate(["Workbench"])
         self.assertFalse((self.out.parent / "project.json").exists())
+
+    def test_swapped_valid_journals_do_not_replace_the_last_build(self):
+        self.generate()
+        before = (self.out / "Workbench" / "journal.html").read_bytes()
+        self.files["Workbench"].write_bytes(self.files["RealWorldMemory"].read_bytes())
+        with self.assertRaisesRegex(ValueError, "workbench"):
+            self.generate()
+        self.assertEqual((self.out / "Workbench" / "journal.html").read_bytes(), before)
 
     def test_capabilities_exports_and_staged_bytes(self):
         self.generate()

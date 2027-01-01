@@ -51,7 +51,7 @@ xcodebuild -project Wearables.xcodeproj -scheme Workbench \
 
 ## Comprobación reproducible
 
-Los HTML deben incorporar la misma versión de [bridge.js](../web/bridge.js) que el contenedor. El generador comprueba todos los recursos antes de sustituir la primera página. Cada destino registra su SHA-256 en Info.plist y el contenedor lo vuelve a calcular antes de abrirla. Esto detecta errores de empaquetado. La revisión de la fuente y el control del proceso de compilación siguen siendo necesarios.
+Los HTML deben incorporar la misma versión de [bridge.js](../web/bridge.js) que el contenedor. Antes de sustituir la primera página, el generador comprueba que cada HTML contiene la llamada literal a `WearablesBridge.create` de su destino (`travel`, `memory` o `workbench`). Así detecta intercambios accidentales entre los tres archivos. Cada destino registra su SHA-256 en Info.plist y el contenedor lo vuelve a calcular antes de abrirla. La revisión de la fuente y el control del proceso de compilación siguen siendo necesarios.
 
 Desde la raíz del kit, con los tres proyectos hermanos ya compilados, ejecuta las dos comprobaciones por separado. La segunda utiliza el destino genérico del simulador y no instala un runtime.
 

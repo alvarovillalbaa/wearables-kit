@@ -259,3 +259,32 @@ test("late confirmation, hidden pages and disposal cannot leak work to the next 
   assert.equal(other.app("memory").state().registered, false);
   other.dispose();
 });
+
+test("a delayed timer cannot extend a camera or permission confirmation", async t => {
+  const { provider, create, ready, tick } = lab();
+  t.after(provider.dispose);
+  const device = ready("workbench");
+  const shot = create("workbench").photo("bench");
+  const token = device.state().token;
+  tick(30001);
+  const accepted = device.respond(token, true);
+  await assert.rejects(shot, { code: "expired" });
+  assert.equal(accepted, false);
+  assert.equal(device.state().capture, "idle");
+  device.revoke();
+  const grant = device.requestPermission();
+  tick(100001);
+  assert.equal(device.respond(grant, true), false);
+  assert.equal(device.state().permission, "denied");
+});
+
+test("leaving the page discards queued embedding text before provider execution", async t => {
+  let calls = 0;
+  const { provider, window, create } = lab({ embed: () => { calls++; } });
+  t.after(provider.dispose);
+  const pending = create("memory").embed("synthetic note");
+  window.dispatchEvent(new Event("pagehide"));
+  await assert.rejects(pending, { code: "cancelled" });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(calls, 0);
+});

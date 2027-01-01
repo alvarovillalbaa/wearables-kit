@@ -94,7 +94,7 @@
         if (kind === "registration" && registered) throw problem("busy");
         const id = w.crypto.randomUUID();
         const ttl = kind === "capture" ? Math.min(30000, shot.meta.expiresAt - Date.now()) : 100000;
-        prompt = { kind, id, timer: setTimeout(() => {
+        prompt = { kind, id, deadline: Date.now() + ttl, timer: setTimeout(() => {
           if (prompt?.id === id) interrupt("expired");
         }, ttl) };
         notify();
@@ -113,6 +113,11 @@
       }
       function respond(id, allow) {
         if (disposed || !prompt || prompt.id !== id || typeof allow !== "boolean") return false;
+        // A suspended tab can resume with a pending click before its timeout runs.
+        if (Date.now() >= prompt.deadline) {
+          interrupt("expired");
+          return false;
+        }
         const { kind } = prompt;
         clearPrompt();
         if (kind === "registration") registered = allow;
@@ -197,10 +202,17 @@
     w.webkit ??= {};
     w.webkit.messageHandlers ??= {};
     w.webkit.messageHandlers.wearables = handler;
-    function leave() {
+    function cancelCamera() {
       for (const session of sessions.values()) session.controls.cancel();
     }
-    function hidden() { if (w.document.hidden) leave(); }
+    function leave() {
+      cancelCamera();
+      // The client rejects its promises on pagehide. Drop the corresponding
+      // host jobs too, so no provider processes their text after navigation.
+      for (const { timer } of embeddings.values()) clearTimeout(timer);
+      embeddings.clear();
+    }
+    function hidden() { if (w.document.hidden) cancelCamera(); }
     w.addEventListener("pagehide", leave);
     w.document.addEventListener("visibilitychange", hidden);
     function dispose() {

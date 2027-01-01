@@ -35,6 +35,12 @@ def make(siblings, selected, prefix, out):
         data=src.read_bytes()
         if not all(token in data for token in (b'wearables:capture', b'WearablesBridge')) or b'<html' not in data.lower():
             raise ValueError(f'{src}: falta el documento autónomo con el contrato de cámara v1')
+        # All three pages include the same bridge. Check which client the
+        # page actually opens before pinning its bytes in the target plist.
+        app = PROFILES[target][0]
+        clients = re.findall(rb"""\bWearablesBridge\s*\.\s*create\s*\(\s*(['"])([\w-]+)\1\s*\)""", data)
+        if {name for _, name in clients} != {app.encode('ascii')}:
+            raise ValueError(f'{src}: se esperaba solo el cliente de captura {app}')
         documents[target]=data
     out.mkdir(exist_ok=True,parents=True)
     for target,data in documents.items():
