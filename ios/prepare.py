@@ -8,6 +8,11 @@ PROJECTS = {
     'RealWorldMemory': ('real-world-memory','memory.html','Real World Memory'),
     'Workbench': ('workbench','workbench.html','Workbench')
 }
+PROFILES = {
+    'TravelCompanion': ('travel', ['travel/v1']),
+    'RealWorldMemory': ('memory', ['memory/v1', 'memory/backup-v1']),
+    'Workbench': ('workbench', ['workbench.v1']),
+}
 DAT = 'https://github.com/meta/meta-wearables-dat-ios.git'
 ENTITLEMENTS = {'com.apple.developer.networking.HotspotConfiguration': True,
                 'com.apple.developer.networking.wifi-info': True}
@@ -20,14 +25,21 @@ def make(siblings, selected, prefix, out):
                                 'MARKETING_VERSION':'0.1.0','CURRENT_PROJECT_VERSION':'1',
                                 'ENABLE_USER_SCRIPT_SANDBOXING':'YES','CODE_SIGN_STYLE':'Automatic',
                                 'GENERATE_INFOPLIST_FILE':'NO'}}, 'targets':{}, 'schemes':{}}
-    # The specification is emitted in ios/. Resources never contain a user's DB.
-    out.mkdir(exist_ok=True,parents=True)
+    # Read the complete selection before touching any existing app resource.
+    documents = {}
     for target in selected:
-        folder,html,name=PROJECTS[target]
+        folder,html,_=PROJECTS[target]
         src=siblings/folder/'dist'/html
+        if not src.is_file() or src.is_symlink() or src.resolve().parent != siblings.resolve()/folder/'dist':
+            raise ValueError(f'{src}: compila el HTML en su carpeta dist antes de continuar')
         data=src.read_bytes()
-        if not (b'<html' in data.lower() and b'wearables:capture' in data):
-            raise ValueError(f'{src}: falta el documento autónomo con el contrato de cámara')
+        if not all(token in data for token in (b'wearables:capture', b'WearablesBridge')) or b'<html' not in data.lower():
+            raise ValueError(f'{src}: falta el documento autónomo con el contrato de cámara v1')
+        documents[target]=data
+    out.mkdir(exist_ok=True,parents=True)
+    for target,data in documents.items():
+        name=PROJECTS[target][2]
+        app,schemas=PROFILES[target]
         resource=out/target
         resource.mkdir(exist_ok=True)
         (resource/'journal.html').write_bytes(data)
@@ -41,7 +53,8 @@ def make(siblings, selected, prefix, out):
             'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False},
             'CFBundleURLTypes':[{'CFBundleURLSchemes':[scheme],'CFBundleTypeRole':'Editor',
                                  'CFBundleURLName':'$(PRODUCT_BUNDLE_IDENTIFIER)'}],
-            'ExportSchema':{'Workbench':'workbench.v1','RealWorldMemory':'memory/v1'}.get(target,''),
+            'JournalID':app, 'ExportSchemas':schemas,
+            'JournalSHA256':hashlib.sha256(data).hexdigest(),
             'WearablesScheme':scheme,'AllowEmbeddings':target=='RealWorldMemory',
             'MWDAT':{'AppLinkURLScheme':scheme+'://','MetaAppID':'0','TeamID':'$(DEVELOPMENT_TEAM)',
                      'Analytics':{'OptOut':True}},
@@ -50,8 +63,9 @@ def make(siblings, selected, prefix, out):
             'NSBonjourServices':['_bonjour._tcp'],
             'NSLocalNetworkUsageDescription':'Recibir la imagen de tus gafas por la conexión local.',
             'NSCameraUsageDescription':'Adjuntar una foto si eliges la cámara del teléfono.',
-            'NSPhotoLibraryUsageDescription':'Elegir una foto para el borrador activo.',
-            'NSMicrophoneUsageDescription':'Grabar una nota de voz cuando lo pidas.'}
+            'NSPhotoLibraryUsageDescription':'Elegir una foto para el borrador activo.'}
+        if app == 'memory':
+            props['NSMicrophoneUsageDescription']='Grabar una nota de voz cuando lo pidas.'
         (resource/'Info.plist').write_bytes(plistlib.dumps(props))
         (resource/'App.entitlements').write_bytes(plistlib.dumps(ENTITLEMENTS))
         path=f'Generated/{target}'
@@ -73,4 +87,7 @@ if __name__=='__main__':
     p.add_argument('--siblings',type=Path,default=HERE.parent.parent)
     p.add_argument('--target',choices=list(PROJECTS),action='append')
     a=p.parse_args()
-    make(a.siblings,a.target or list(PROJECTS),a.prefix,HERE/'Generated')
+    try:
+        make(a.siblings,a.target or list(PROJECTS),a.prefix,HERE/'Generated')
+    except (ValueError, OSError) as exc:
+        p.error(str(exc))

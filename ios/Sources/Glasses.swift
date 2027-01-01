@@ -189,7 +189,7 @@ final class Glasses: ObservableObject {
     /// own a reply and may open a session.
     func cancel() {
         if let id = operation, reply != nil {
-            finish(id, .failure(Failure("Captura cancelada.")))
+            finish(id, .failure(CancellationError()))
         }
     }
 
@@ -346,7 +346,7 @@ final class Glasses: ObservableObject {
         }
         switch result {
         case .success: status = "Foto recibida. Cámara detenida."
-        case .failure(let issue): status = issue.localizedDescription
+        case .failure(let issue): status = issue is CancellationError ? "Captura cancelada." : issue.localizedDescription
         }
         callback(result)
     }

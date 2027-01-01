@@ -1,6 +1,7 @@
 """Verify ownership and generation without an Apple runtime or personal data."""
 import contextlib
 from io import StringIO
+import hashlib
 import json
 from pathlib import Path
 import plistlib
@@ -24,7 +25,7 @@ class Kit(unittest.TestCase):
         for name, (directory, page, _) in PROJECTS.items():
             path = self.workspace / directory / "dist" / page
             path.parent.mkdir(parents=True)
-            path.write_text(f"<html><body>{name} wearables:capture</body></html>")
+            path.write_text(f"<html><body>{name} WearablesBridge wearables:capture</body></html>")
             self.files[name] = path
 
     def generate(self, selection=None, prefix="org.example.demo"):
@@ -61,6 +62,37 @@ class Kit(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.generate(["Workbench"])
         self.assertFalse((self.out.parent / "project.json").exists())
+
+    def test_capabilities_exports_and_staged_bytes(self):
+        self.generate()
+        expected = {
+            "TravelCompanion": ("travel", ["travel/v1"]),
+            "RealWorldMemory": ("memory", ["memory/v1", "memory/backup-v1"]),
+            "Workbench": ("workbench", ["workbench.v1"]),
+        }
+        for name, (app, schemas) in expected.items():
+            folder = self.out / name
+            info = plistlib.loads((folder / "Info.plist").read_bytes())
+            self.assertEqual(info["JournalID"], app)
+            self.assertEqual(info["ExportSchemas"], schemas)
+            self.assertEqual("NSMicrophoneUsageDescription" in info, app == "memory")
+            self.assertEqual(info["JournalSHA256"], hashlib.sha256(self.files[name].read_bytes()).hexdigest())
+
+    def test_mixed_build_refused_before_replacing_a_previous_resource(self):
+        self.generate()
+        before = (self.out / "TravelCompanion" / "journal.html").read_bytes()
+        self.files["TravelCompanion"].write_bytes(before + b"<!-- changed -->")
+        self.files["Workbench"].write_text("<html>wearables:capture</html>")
+        with self.assertRaisesRegex(ValueError, "v1"):
+            self.generate()
+        self.assertEqual((self.out / "TravelCompanion" / "journal.html").read_bytes(), before)
+
+    def test_no_external_file_via_symlink(self):
+        self.files["Workbench"].unlink()
+        self.files["Workbench"].symlink_to(self.files["RealWorldMemory"])
+        with self.assertRaisesRegex(ValueError, "dist"):
+            self.generate()
+        self.assertFalse(self.out.exists())
 
     def test_bad_prefix(self):
         with self.assertRaises(ValueError):
