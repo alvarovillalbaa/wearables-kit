@@ -1,26 +1,48 @@
 # Wearables Kit
 
-[Español](README.es.md) · [Capture protocol](web/README.md) · [iPhone setup](ios/README.md) · [Migration guide](migration/README.md)
+[Español](README.es.md) · [Capture protocol](web/README.md) · [iPhone setup](ios/README.md) · [Migration guide](migration/README.md) · [Security](SECURITY.md)
 
-Take a photo into the active journal draft, or use the Swift and Kotlin modules independently. The applications own the draft, its attachments and the decision to save. A capture never creates a training record.
+Give a journal one photo at a time. If the reader switches from a disassembly step to a different project before the photo arrives, the next draft stays empty. The kit supplies a small web adapter, an interactive glasses simulator, a shared iPhone host, and standalone Swift and Kotlin modules.
 
-## Try it locally
+## Start the offline lab
 
-Open [web/demo.html](web/demo.html) from a checkout. Choose Workbench, click **Simulate photo**, then **Next step** before the 1.5 second delay ends. The new draft stays empty. Try again and let the request complete. The test chart appears for review. **Try a local photo** previews a JPEG you choose in the same tab. This demo needs no account, glasses or network. If your browser restricts scripts under file URLs, serve just the demo directory with Python 3.11+.
+On a Mac, run this from a checkout.
 
 ```sh
-python3 -m http.server 4189 --bind 127.0.0.1 --directory web
-# Open http://127.0.0.1:4189/demo.html
+open web/demo.html
 ```
 
-| Input | Observable result |
-| --- | --- |
-| Simulated camera and active step | Synthetic chart with a square and a circle, marked as a draft |
-| Cancel, leave the page or change steps | No late write into the next draft |
-| Your test JPEG under 10 MiB | Local preview only, cleared when switching journals |
-| Real iPhone with compatible glasses | Explicit registration, camera permission and confirmation required. Device validation pending |
+On other platforms open [web/demo.html](web/demo.html) in a modern browser. If your browser restricts file URLs, run `python3 -m http.server 4189 --bind 127.0.0.1 --directory web` and open [the local lab](http://127.0.0.1:4189/demo.html). No install, account, API key, SDK or device is needed for this lab. Use a test photo if you try the optional file picker.
 
-Production pages include [bridge.js](web/bridge.js) only. Try this in the demo console while idle. The result is a JPEG data URL delivered with the request ID. Keep the image out of logs.
+1. Select **Workbench**, click **Simulate registration** and allow it. Open **Camera permission**, deny it and try **Simulate photo**. The draft stays empty.
+2. Allow the camera and request another photo. Confirm the capture. You should see the synthetic chart below. Only this app has permission.
+3. Set an 8 second delay. Start another capture, then try **Request second photo**, **Disconnect** or **Next step**. Reconnect and use **Replay previous reply**. Only a fresh request and confirmation may fill the new draft.
+4. Switch to **Travel Companion**. Check the separate registration, permission, battery and draft. Set a low battery in the first app and try again. Reload to reset the entire lab.
+
+```text
+    Synthetic test chart               Journal state
+┌─────────────────────────────┐
+│      ■             ●        │    Step 1   confirmed → preview
+│                             │    Step 2   late reply → empty
+│    SYNTHETIC    /   A   B   │    Memory   camera permission unknown
+└─────────────────────────────┘
+```
+
+The handheld lab emulates host state and message delivery. Its 10% reserve, independent virtual devices and selectable delay are test controls. They do not measure headset battery, network timing or Meta account behavior. The iPhone app uses actual DAT permission and session results. [See the side-by-side comparison](ios/DAT.md).
+
+## Five uses
+
+| Goal | Input | Result |
+| --- | --- | --- |
+| Keep a travel note private | One approved JPEG while writing | A draft preview to review or discard. No automatic journal write. |
+| Resume a repair step | Change projects while a photo is in flight | Late and duplicate replies leave the new step intact. |
+| Search an offline notebook | Spanish text from Memory | An on-device embedding with provider, model and dimensions, or an explicit unavailable result. |
+| Reuse watch status across clients | A run status and a redacted widget summary | Swift model, badge and widget snapshot. Wear OS can import the Kotlin model types. |
+| Read or export a whiteboard | A bounded BoardCore document | Validated geometry, editing history and SVG without an iPhone or glasses SDK. |
+
+## Connect an editor
+
+Load [web/bridge.js](web/bridge.js) before your application. Call `photo` from a user action, cancel when the editor changes and check the same draft again after decoding. This example runs in the lab console with Workbench selected and camera access granted. Confirm the request in the lab. Its only output is the media kind and source.
 
 ```js
 const journal = window.WearablesBridge.create("workbench")
@@ -28,22 +50,49 @@ const shot = await journal.photo("step-7")
 console.log(shot.kind, shot.source) // photo simulator
 ```
 
-## Architecture
+Production pages omit `simulator.js`. They can always offer a phone file picker when the host is unavailable. The adapter exposes no API that saves a journal entry, uploads an attachment or authorizes training.
 
-| Layer | Reuse | Application boundary |
-| --- | --- | --- |
-| Web | Correlated events, cancellation, optional simulator | Editors, study steps, searches and durable storage stay in each app |
-| iOS | Same Swift host in three targets, Core and Camera from Meta DAT 1.2.0 | Separate bundles, return schemes, permissions, exports and WebKit stores |
-| SwiftPM | AgentHubCore, AgentHubWidgetModel, AgentHubUI, BoardCore | Signing, enrollment, document UI and approval decisions stay in consumers |
-| Wear OS | Kotlin Run and DailyCount models | AndroidKeyStore and network client stay in the app |
+## Architecture and privacy
 
-Use the root Swift 6 manifest with macOS 14+, iOS 17+, watchOS 10+ or visionOS 2+. The original nested package identities and deployment targets remain available. A fresh consumer of all four Swift products runs with `python3 -B tests/consumer.py` on macOS, with no Meta SDK. For Kotlin add `packages/wear-core/src/main/kotlin` to the consumer's main source set once. The kit has no Android app or Gradle wrapper.
+```mermaid
+flowchart LR
+  A[One journal editor] -->|app + request + step| B[Web bridge v1]
+  B -->|development only| S[Interactive simulator]
+  B -->|local main frame| H[iPhone host]
+  H -->|explicit grant and confirmation| D[Meta DAT camera]
+  D --> H
+  H -->|correlated result| B
+  S -->|synthetic result| B
+  B -->|live request only| A
+  A -->|review and save| P[(App-owned local store)]
+```
 
-The iPhone targets require iOS 17.2+, Xcode, XcodeGen, compatible app HTML and a separate DAT download. See [the iOS checklist](ios/README.md) for unsigned builds. A successful package build gives no evidence about glasses compatibility, registration, camera or regional availability. A simulator can validate routing before physical pairing.
+```mermaid
+flowchart TD
+  K[Root Swift package] --> W[AgentHubCore / WidgetModel / UI]
+  K --> V[BoardCore]
+  W -.-> A[Smart Agents Apple clients]
+  T[WearModels.kt] -.-> G[Smart Agents Wear OS]
+  V -.-> S[Spatial Whiteboard]
+  I[Generated iOS project] --> M[Meta DAT 1.2.0]
+```
 
-## Check a checkout
+Dashed edges show planned consumer migrations. The local rehearsals preserve package and protocol identities. The actual dependency needs a reachable commit and clean CI access before either consumer switches. [Source inventory and rollback](migration/README.md).
 
-Portable tests use Python 3.11+, Git and Node 24+ with no downloaded JavaScript or Python dependencies.
+## Compatibility
+
+| Component | Requirements |
+| --- | --- |
+| Web | A modern browser with secure UUIDs, promises, custom events and JPEG decoding. Use loopback or HTTPS for development. |
+| SwiftPM | Swift 6, macOS 14+, iOS 17+, watchOS 10+ or visionOS 2+. The original nested package identities and deployment targets remain available. |
+| Kotlin | Add `packages/wear-core/src/main/kotlin` to the Android consumer's main source set once. The kit contains data types only and no Gradle wrapper. |
+| iPhone host | Xcode with iOS SDK, XcodeGen, iOS 17.2+, three fresh app HTML documents and a separate DAT download. See [the build guide](ios/README.md). |
+
+The standalone Swift products do not resolve Meta DAT. A single clean macOS consumer exercises all four. An iPhone build still needs the SDK. No physical pairing, regional availability, system voice commands, display or background camera capability is assumed.
+
+## Reproduce the checks
+
+Python 3.11+, Git and Node 24+ run the same portable checks as [GitHub Actions](.github/workflows/checks.yml), with no npm or pip dependencies.
 
 ```sh
 python3 -B -m unittest discover -s tests -v
@@ -51,16 +100,22 @@ python3 -B migration/migrate.py audit
 node --test tests/bridge.test.cjs
 ```
 
-Run `swift test` with full Xcode. Test the same native request validation without Xcode's XCTest framework on a Mac with Swift 6.4 and Command Line Tools.
+On a Mac with Swift 6.4 and Command Line Tools, compile the request validator, build the packages and run the standalone consumer. Run `swift test` with full Xcode for the XCTest suites.
 
 ```sh
 d="$(mktemp -d)"
 swiftc ios/Sources/JournalRequest.swift tests/RequestChecks.swift -o "$d/requests"
 "$d/requests"
+swift build
+swift build --package-path packages/apple-core
+swift build --package-path packages/board-core
+python3 -B tests/consumer.py
 ```
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing contracts or copies. Keep source, simulator, native compilation and device results distinct.
+## Next milestones and limits
 
-## Distribution
+- **Native builds.** Compile all three schemes unsigned for generic iOS and the simulator. Compare the embedded HTML with each freshly built document. Verify the registration and permission flow using [Meta's own mocks](ios/DAT.md).
+- **Field validation.** Pair each app separately on a supported iPhone. Check cancellation, disconnection, recovery, export and battery with synthetic inputs. Record device and firmware. Preserve manual phone capture as the fallback.
+- **Shared packages.** Pin the reviewed commit, prove recursive checkout in each consumer's CI and compare the migrated apps against their current behavior before merging. Existing data and credentials stay with each consumer.
 
-The kit is [MIT licensed](LICENSE). Keep the [Apple](packages/apple-core/LICENSE), [Wear OS](packages/wear-core/LICENSE) and [Board](packages/board-core/LICENSE) notices with their code, including migration patches. Meta DAT is an external binary dependency subject to [Meta's own terms](https://github.com/meta/meta-wearables-dat-ios/blob/1.2.0/LICENSE). No DAT binaries, signing credentials or app HTML are distributed here. The publication and access decision is separate from the license.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before sharing results. The source is available under [MIT](LICENSE) with [third-party notices](NOTICE.md). The external SDK and consumer applications retain their own terms.
